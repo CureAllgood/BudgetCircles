@@ -28,11 +28,13 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -51,6 +53,7 @@ import com.budgetcircles.app.ui.components.OnboardingFlow
 import com.budgetcircles.app.ui.components.TutorialOverlay
 import com.budgetcircles.app.ui.theme.BudgetPalette
 
+@Immutable
 data class FoldLayoutMetrics(
     val isDualPaneInnerScreen: Boolean,
     val hingeWidthDp: Dp
@@ -65,8 +68,6 @@ private fun rememberFoldLayoutMetrics(windowLayoutInfo: WindowLayoutInfo?): Fold
         ?.filterIsInstance<FoldingFeature>()
         ?.firstOrNull { it.orientation == FoldingFeature.Orientation.VERTICAL }
 
-    // Galaxy Z Fold 8 inner screen is ~600dp+ wide (or reports a vertical FoldingFeature).
-    // Outer cover screen is compact (< 600dp).
     val isExpandedWidth = configuration.screenWidthDp >= 600
     val isDualPane = isExpandedWidth || verticalFold != null
     val hingeDp = if (verticalFold != null) {
@@ -74,9 +75,50 @@ private fun rememberFoldLayoutMetrics(windowLayoutInfo: WindowLayoutInfo?): Fold
     } else {
         12.dp
     }
-    return FoldLayoutMetrics(
-        isDualPaneInnerScreen = isDualPane,
-        hingeWidthDp = hingeDp
+    return remember(isDualPane, hingeDp) {
+        FoldLayoutMetrics(
+            isDualPaneInnerScreen = isDualPane,
+            hingeWidthDp = hingeDp
+        )
+    }
+}
+
+/**
+ * Isolated GPU-drawn animated gradient background.
+ * Reading animated color values strictly inside drawBehind prevents the root app tree
+ * from recomposing during Budget <-> Savings color transitions.
+ */
+@Composable
+private fun AnimatedModeBackground(
+    activeMode: AppMode,
+    modifier: Modifier = Modifier
+) {
+    val bgTop = animateColorAsState(
+        targetValue = if (activeMode == AppMode.BUDGET) BudgetPalette.BudgetBgTop else BudgetPalette.SavingsBgTop,
+        animationSpec = tween(durationMillis = 360),
+        label = "bgTop"
+    )
+    val bgMid = animateColorAsState(
+        targetValue = if (activeMode == AppMode.BUDGET) BudgetPalette.BudgetBgMid else BudgetPalette.SavingsBgMid,
+        animationSpec = tween(durationMillis = 360),
+        label = "bgMid"
+    )
+    val bgBottom = animateColorAsState(
+        targetValue = if (activeMode == AppMode.BUDGET) BudgetPalette.BudgetBgBottom else BudgetPalette.SavingsBgBottom,
+        animationSpec = tween(durationMillis = 360),
+        label = "bgBottom"
+    )
+
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(bgTop.value, bgMid.value, bgBottom.value)
+                    )
+                )
+            }
     )
 }
 
@@ -85,41 +127,22 @@ fun BudgetCirclesApp(
     viewModel: BudgetViewModel,
     windowLayoutInfo: WindowLayoutInfo?
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val shell by viewModel.shellState.collectAsStateWithLifecycle()
     val foldMetrics = rememberFoldLayoutMetrics(windowLayoutInfo)
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Animated blue (Budget) <-> green (Savings) background gradient
-    val bgTop by animateColorAsState(
-        targetValue = if (state.activeMode == AppMode.BUDGET) BudgetPalette.BudgetBgTop else BudgetPalette.SavingsBgTop,
-        animationSpec = tween(durationMillis = 420),
-        label = "bgTop"
-    )
-    val bgMid by animateColorAsState(
-        targetValue = if (state.activeMode == AppMode.BUDGET) BudgetPalette.BudgetBgMid else BudgetPalette.SavingsBgMid,
-        animationSpec = tween(durationMillis = 420),
-        label = "bgMid"
-    )
-    val bgBottom by animateColorAsState(
-        targetValue = if (state.activeMode == AppMode.BUDGET) BudgetPalette.BudgetBgBottom else BudgetPalette.SavingsBgBottom,
-        animationSpec = tween(durationMillis = 420),
-        label = "bgBottom"
-    )
+    val showTutorial = shell.isReady && shell.hasCompletedOnboarding && !shell.hasSeenTutorial
 
-    val showTutorial = state.isReady && state.hasCompletedOnboarding && !state.hasSeenTutorial
-
-    // System back button behavior
-    BackHandler(enabled = showTutorial || state.activeOverlay != ActiveOverlay.NONE || state.isCategoryListExpanded) {
+    BackHandler(enabled = showTutorial || shell.activeOverlay != ActiveOverlay.NONE || shell.isCategoryListExpanded) {
         when {
             showTutorial -> viewModel.completeTutorial()
-            state.activeOverlay != ActiveOverlay.NONE -> viewModel.closeOverlay()
-            state.isCategoryListExpanded -> viewModel.setCategoryListExpanded(false)
+            shell.activeOverlay != ActiveOverlay.NONE -> viewModel.closeOverlay()
+            shell.isCategoryListExpanded -> viewModel.setCategoryListExpanded(false)
         }
     }
 
-    // Snackbar feedback & Undo support
-    LaunchedEffect(state.snackbarNotice?.id) {
-        val notice = state.snackbarNotice ?: return@LaunchedEffect
+    LaunchedEffect(shell.snackbarNotice?.id) {
+        val notice = shell.snackbarNotice ?: return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
             message = notice.message,
             actionLabel = if (notice.canUndoDelete) "Undo" else null,
@@ -131,58 +154,56 @@ fun BudgetCirclesApp(
         viewModel.dismissSnackbar()
     }
 
-    val backgroundBrush = Brush.verticalGradient(
-        colors = listOf(bgTop, bgMid, bgBottom)
-    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedModeBackground(activeMode = shell.activeMode)
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.imePadding()
-            )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(backgroundBrush)
-                .systemBarsPadding()
-                .imePadding()
-                .padding(innerPadding)
-        ) {
-            if (!state.isReady) {
-                // Brief blank themed frame while loading local JSON store
-            } else if (!state.hasCompletedOnboarding) {
-                OnboardingFlow(
-                    onComplete = viewModel::completeOnboarding,
-                    onLoadSampleBudget = viewModel::skipOnboardingWithSampleBudget
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.imePadding()
                 )
-            } else {
-                if (foldMetrics.isDualPaneInnerScreen) {
-                    FoldInnerDualPaneLayout(
-                        state = state,
-                        hingeWidthDp = foldMetrics.hingeWidthDp,
-                        viewModel = viewModel
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .imePadding()
+                    .padding(innerPadding)
+            ) {
+                if (!shell.isReady) {
+                    // Blank themed frame while local JSON loads off-thread
+                } else if (!shell.hasCompletedOnboarding) {
+                    OnboardingFlow(
+                        onComplete = viewModel::completeOnboarding,
+                        onLoadSampleBudget = viewModel::skipOnboardingWithSampleBudget
                     )
                 } else {
-                    FoldOuterSinglePaneLayout(
-                        state = state,
-                        viewModel = viewModel
-                    )
-                }
+                    if (foldMetrics.isDualPaneInnerScreen) {
+                        FoldInnerDualPaneLayout(
+                            activeOverlay = shell.activeOverlay,
+                            hingeWidthDp = foldMetrics.hingeWidthDp,
+                            viewModel = viewModel
+                        )
+                    } else {
+                        FoldOuterSinglePaneLayout(
+                            activeOverlay = shell.activeOverlay,
+                            viewModel = viewModel
+                        )
+                    }
 
-                // First-launch interactive gesture tutorial overlay (and replayable from Settings)
-                AnimatedVisibility(
-                    visible = showTutorial,
-                    enter = fadeIn(tween(240)),
-                    exit = fadeOut(tween(200))
-                ) {
-                    TutorialOverlay(
-                        isDualPaneFold = foldMetrics.isDualPaneInnerScreen,
-                        onDismiss = viewModel::completeTutorial
-                    )
+                    AnimatedVisibility(
+                        visible = showTutorial,
+                        enter = fadeIn(tween(220)),
+                        exit = fadeOut(tween(180))
+                    ) {
+                        TutorialOverlay(
+                            isDualPaneFold = foldMetrics.isDualPaneInnerScreen,
+                            onDismiss = viewModel::completeTutorial
+                        )
+                    }
                 }
             }
         }
@@ -191,37 +212,17 @@ fun BudgetCirclesApp(
 
 @Composable
 private fun FoldInnerDualPaneLayout(
-    state: BudgetUiState,
+    activeOverlay: ActiveOverlay,
     hingeWidthDp: Dp,
     viewModel: BudgetViewModel
 ) {
-    val activeCategories = if (state.activeMode == AppMode.BUDGET) {
-        state.budgetCategories
-    } else {
-        state.savingsCategories
-    }
-
     AnimatedContent(
-        targetState = state.activeOverlay == ActiveOverlay.SETTINGS,
-        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+        targetState = activeOverlay == ActiveOverlay.SETTINGS,
+        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(160)) },
         label = "foldSettingsTransition"
     ) { showSettings ->
         if (showSettings) {
-            CategorySettingsScreen(
-                initialMode = state.activeMode,
-                monthlyBudgetCapCents = state.monthlyBudgetCapCents,
-                allocatedMonthlyCents = state.allocatedMonthlyCents,
-                weekResetDayOfWeek = state.weekResetDayOfWeek,
-                budgetMetrics = state.allBudgetMetrics,
-                savingsMetrics = state.allSavingsMetrics,
-                savingsCategories = state.savingsCategories,
-                onUpdateBudgetProfile = viewModel::updateBudgetProfile,
-                onReplayTutorial = viewModel::replayTutorial,
-                onSaveCategory = viewModel::saveCategory,
-                onDeleteCategory = viewModel::deleteCategory,
-                onBack = viewModel::closeOverlay,
-                modifier = Modifier.fillMaxSize()
-            )
+            SettingsHost(viewModel = viewModel, modifier = Modifier.fillMaxSize())
         } else {
             Row(modifier = Modifier.fillMaxSize()) {
                 Box(
@@ -230,7 +231,7 @@ private fun FoldInnerDualPaneLayout(
                         .fillMaxHeight()
                 ) {
                     AnimatedContent(
-                        targetState = state.activeOverlay == ActiveOverlay.HISTORY,
+                        targetState = activeOverlay == ActiveOverlay.HISTORY,
                         transitionSpec = {
                             if (targetState) {
                                 (slideInHorizontally { -it / 2 } + fadeIn()) togetherWith
@@ -243,38 +244,11 @@ private fun FoldInnerDualPaneLayout(
                         label = "foldLeftPaneTransition"
                     ) { showHistory ->
                         if (showHistory) {
-                            HistoryScreen(
-                                mode = state.activeMode,
-                                categories = activeCategories,
-                                selectedFilterCategoryId = state.historyCategoryFilterId,
-                                items = state.historyItems,
-                                onSelectFilterCategory = viewModel::setHistoryCategoryFilter,
-                                onDeleteTransaction = viewModel::deleteTransaction,
-                                onBack = viewModel::closeOverlay
-                            )
+                            HistoryHost(viewModel = viewModel)
                         } else {
-                            CirclesDashboardPane(
-                                mode = state.activeMode,
-                                outerTimeframe = state.outerTimeframe,
-                                outerRing = state.outerRing,
-                                innerRing = state.innerRing,
-                                dailySafeToSpendCents = state.dailySafeToSpendCents,
-                                metrics = state.activeMetrics,
-                                allSavingsCategories = state.savingsCategories,
-                                selectedCategoryId = state.selectedCategory?.id,
-                                isExpanded = state.isCategoryListExpanded,
-                                isDualPaneFold = true,
-                                onSwapRings = viewModel::swapOuterAndInnerCircles,
-                                onCenterTapped = {
-                                    if (state.isCategoryListExpanded) {
-                                        viewModel.setCategoryListExpanded(false)
-                                    }
-                                },
-                                onToggleExpanded = viewModel::setCategoryListExpanded,
-                                onCategoryClicked = viewModel::selectCategory,
-                                onSwipeLeftToggleMode = viewModel::toggleMode,
-                                onSwipeRightOpenHistory = viewModel::openHistory,
-                                onOpenSettings = viewModel::openSettings
+                            DashboardHost(
+                                viewModel = viewModel,
+                                isDualPaneFold = true
                             )
                         }
                     }
@@ -294,28 +268,16 @@ private fun FoldInnerDualPaneLayout(
                     )
                 }
 
+                // Right Half: Isolated NumpadHost — typing never recomposes the left pane!
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                 ) {
-                    NumpadPanel(
-                        mode = state.activeMode,
-                        categories = activeCategories,
-                        selectedCategory = state.selectedCategory,
-                        linkedSavingsCategory = state.linkedSavingsForSelected,
-                        amountCents = state.numpadCents,
-                        isAddition = state.numpadIsAddition,
-                        note = state.numpadNote,
+                    NumpadHost(
+                        viewModel = viewModel,
                         showBackButton = false,
-                        onBack = {},
-                        onSelectCategory = viewModel::selectCategory,
-                        onNoteChanged = viewModel::onNumpadNoteChanged,
-                        onDigit = viewModel::onNumpadDigit,
-                        onBackspace = viewModel::onNumpadBackspace,
-                        onClear = viewModel::onNumpadClear,
-                        onToggleSign = viewModel::onNumpadToggleSign,
-                        onEnter = { viewModel.onNumpadEnter(closeOverlayAfter = false) }
+                        closeOverlayOnEnter = false
                     )
                 }
             }
@@ -325,17 +287,11 @@ private fun FoldInnerDualPaneLayout(
 
 @Composable
 private fun FoldOuterSinglePaneLayout(
-    state: BudgetUiState,
+    activeOverlay: ActiveOverlay,
     viewModel: BudgetViewModel
 ) {
-    val activeCategories = if (state.activeMode == AppMode.BUDGET) {
-        state.budgetCategories
-    } else {
-        state.savingsCategories
-    }
-
     AnimatedContent(
-        targetState = state.activeOverlay,
+        targetState = activeOverlay,
         transitionSpec = {
             when {
                 targetState == ActiveOverlay.HISTORY ->
@@ -349,83 +305,119 @@ private fun FoldOuterSinglePaneLayout(
                 initialState == ActiveOverlay.NUMPAD && targetState == ActiveOverlay.NONE ->
                     fadeIn(tween(180)) togetherWith (slideOutVertically { it / 3 } + fadeOut())
                 else ->
-                    fadeIn(tween(200)) togetherWith fadeOut(tween(180))
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(160))
             }
         },
         label = "outerScreenOverlay"
     ) { overlay ->
         when (overlay) {
-            ActiveOverlay.NONE -> {
-                CirclesDashboardPane(
-                    mode = state.activeMode,
-                    outerTimeframe = state.outerTimeframe,
-                    outerRing = state.outerRing,
-                    innerRing = state.innerRing,
-                    dailySafeToSpendCents = state.dailySafeToSpendCents,
-                    metrics = state.activeMetrics,
-                    allSavingsCategories = state.savingsCategories,
-                    selectedCategoryId = state.selectedCategory?.id,
-                    isExpanded = state.isCategoryListExpanded,
-                    isDualPaneFold = false,
-                    onSwapRings = viewModel::swapOuterAndInnerCircles,
-                    onCenterTapped = { viewModel.openNumpad() },
-                    onToggleExpanded = viewModel::setCategoryListExpanded,
-                    onCategoryClicked = { categoryId -> viewModel.openNumpad(categoryId) },
-                    onSwipeLeftToggleMode = viewModel::toggleMode,
-                    onSwipeRightOpenHistory = viewModel::openHistory,
-                    onOpenSettings = viewModel::openSettings
-                )
-            }
-
-            ActiveOverlay.NUMPAD -> {
-                NumpadPanel(
-                    mode = state.activeMode,
-                    categories = activeCategories,
-                    selectedCategory = state.selectedCategory,
-                    linkedSavingsCategory = state.linkedSavingsForSelected,
-                    amountCents = state.numpadCents,
-                    isAddition = state.numpadIsAddition,
-                    note = state.numpadNote,
-                    showBackButton = true,
-                    onBack = viewModel::closeOverlay,
-                    onSelectCategory = viewModel::selectCategory,
-                    onNoteChanged = viewModel::onNumpadNoteChanged,
-                    onDigit = viewModel::onNumpadDigit,
-                    onBackspace = viewModel::onNumpadBackspace,
-                    onClear = viewModel::onNumpadClear,
-                    onToggleSign = viewModel::onNumpadToggleSign,
-                    onEnter = { viewModel.onNumpadEnter(closeOverlayAfter = true) }
-                )
-            }
-
-            ActiveOverlay.HISTORY -> {
-                HistoryScreen(
-                    mode = state.activeMode,
-                    categories = activeCategories,
-                    selectedFilterCategoryId = state.historyCategoryFilterId,
-                    items = state.historyItems,
-                    onSelectFilterCategory = viewModel::setHistoryCategoryFilter,
-                    onDeleteTransaction = viewModel::deleteTransaction,
-                    onBack = viewModel::closeOverlay
-                )
-            }
-
-            ActiveOverlay.SETTINGS -> {
-                CategorySettingsScreen(
-                    initialMode = state.activeMode,
-                    monthlyBudgetCapCents = state.monthlyBudgetCapCents,
-                    allocatedMonthlyCents = state.allocatedMonthlyCents,
-                    weekResetDayOfWeek = state.weekResetDayOfWeek,
-                    budgetMetrics = state.allBudgetMetrics,
-                    savingsMetrics = state.allSavingsMetrics,
-                    savingsCategories = state.savingsCategories,
-                    onUpdateBudgetProfile = viewModel::updateBudgetProfile,
-                    onReplayTutorial = viewModel::replayTutorial,
-                    onSaveCategory = viewModel::saveCategory,
-                    onDeleteCategory = viewModel::deleteCategory,
-                    onBack = viewModel::closeOverlay
-                )
-            }
+            ActiveOverlay.NONE -> DashboardHost(viewModel = viewModel, isDualPaneFold = false)
+            ActiveOverlay.NUMPAD -> NumpadHost(
+                viewModel = viewModel,
+                showBackButton = true,
+                closeOverlayOnEnter = true
+            )
+            ActiveOverlay.HISTORY -> HistoryHost(viewModel = viewModel)
+            ActiveOverlay.SETTINGS -> SettingsHost(viewModel = viewModel)
         }
     }
+}
+
+@Composable
+private fun DashboardHost(
+    viewModel: BudgetViewModel,
+    isDualPaneFold: Boolean
+) {
+    val dash by viewModel.dashboardState.collectAsStateWithLifecycle()
+    CirclesDashboardPane(
+        mode = dash.activeMode,
+        outerTimeframe = dash.outerTimeframe,
+        outerRing = dash.outerRing,
+        innerRing = dash.innerRing,
+        dailySafeToSpendCents = dash.dailySafeToSpendCents,
+        metrics = dash.activeMetrics,
+        selectedCategoryId = dash.selectedCategoryId,
+        isExpanded = dash.isCategoryListExpanded,
+        isDualPaneFold = isDualPaneFold,
+        onSwapRings = viewModel::swapOuterAndInnerCircles,
+        onCenterTapped = {
+            if (isDualPaneFold) {
+                if (dash.isCategoryListExpanded) viewModel.setCategoryListExpanded(false)
+            } else {
+                viewModel.openNumpad()
+            }
+        },
+        onToggleExpanded = viewModel::setCategoryListExpanded,
+        onCategoryClicked = { catId ->
+            if (isDualPaneFold) viewModel.selectCategory(catId) else viewModel.openNumpad(catId)
+        },
+        onSwipeLeftToggleMode = viewModel::toggleMode,
+        onSwipeRightOpenHistory = viewModel::openHistory,
+        onOpenSettings = viewModel::openSettings
+    )
+}
+
+@Composable
+private fun NumpadHost(
+    viewModel: BudgetViewModel,
+    showBackButton: Boolean,
+    closeOverlayOnEnter: Boolean
+) {
+    val numpad by viewModel.numpadState.collectAsStateWithLifecycle()
+    NumpadPanel(
+        mode = numpad.activeMode,
+        categories = numpad.categories,
+        selectedCategory = numpad.selectedCategory,
+        linkedSavingsCategory = numpad.linkedSavingsForSelected,
+        amountCents = numpad.amountCents,
+        isAddition = numpad.isAddition,
+        note = numpad.note,
+        showBackButton = showBackButton,
+        onBack = viewModel::closeOverlay,
+        onSelectCategory = viewModel::selectCategory,
+        onNoteChanged = viewModel::onNumpadNoteChanged,
+        onDigit = viewModel::onNumpadDigit,
+        onBackspace = viewModel::onNumpadBackspace,
+        onClear = viewModel::onNumpadClear,
+        onToggleSign = viewModel::onNumpadToggleSign,
+        onEnter = { viewModel.onNumpadEnter(closeOverlayAfter = closeOverlayOnEnter) }
+    )
+}
+
+@Composable
+private fun HistoryHost(viewModel: BudgetViewModel) {
+    val history by viewModel.historyState.collectAsStateWithLifecycle()
+    HistoryScreen(
+        mode = history.activeMode,
+        categories = history.categories,
+        selectedFilterCategoryId = history.selectedFilterCategoryId,
+        groups = history.groups,
+        totalCount = history.totalCount,
+        onSelectFilterCategory = viewModel::setHistoryCategoryFilter,
+        onDeleteTransaction = viewModel::deleteTransaction,
+        onBack = viewModel::closeOverlay
+    )
+}
+
+@Composable
+private fun SettingsHost(
+    viewModel: BudgetViewModel,
+    modifier: Modifier = Modifier
+) {
+    val settings by viewModel.settingsState.collectAsStateWithLifecycle()
+    CategorySettingsScreen(
+        initialMode = settings.activeMode,
+        monthlyBudgetCapCents = settings.monthlyBudgetCapCents,
+        allocatedMonthlyCents = settings.allocatedMonthlyCents,
+        weekResetDayOfWeek = settings.weekResetDayOfWeek,
+        budgetMetrics = settings.allBudgetMetrics,
+        savingsMetrics = settings.allSavingsMetrics,
+        savingsCategories = settings.savingsCategories,
+        onUpdateBudgetProfile = viewModel::updateBudgetProfile,
+        onReplayTutorial = viewModel::replayTutorial,
+        onSaveCategory = viewModel::saveCategory,
+        onDeleteCategory = viewModel::deleteCategory,
+        onBack = viewModel::closeOverlay,
+        modifier = modifier
+    )
 }

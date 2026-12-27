@@ -34,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,47 +47,32 @@ import com.budgetcircles.app.domain.BudgetMath
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
 import com.budgetcircles.app.ui.CategoryIcons
+import com.budgetcircles.app.ui.HistoryDateGroup
 import com.budgetcircles.app.ui.HistoryRowItem
 import com.budgetcircles.app.ui.theme.BudgetPalette
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-
-private val timeFormatter = DateTimeFormatter.ofPattern("h:mm a")
-private val headerDateFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")
 
 /**
- * Mode-aware history list opened by swiping right on the main screen:
- * - In Budget mode: shows Budget purchase & adjustment Transactions.
- * - In Savings mode: shows Savings Contributions (NOT all budget transactions).
- * Swipe left or tap back arrow to return to the circles.
+ * Mode-aware history list opened by swiping right on the main screen.
+ * All date grouping & time formatting are precomputed off the main thread in BudgetViewModel.
  */
 @Composable
 fun HistoryScreen(
     mode: AppMode,
     categories: List<BudgetCategory>,
     selectedFilterCategoryId: String?,
-    items: List<HistoryRowItem>,
+    groups: List<HistoryDateGroup>,
+    totalCount: Int,
     onSelectFilterCategory: (String?) -> Unit,
     onDeleteTransaction: (String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val accent = if (mode == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
-    val today = remember { LocalDate.now() }
-    val zoneId = remember { ZoneId.systemDefault() }
-
-    val groupedByDate = remember(items) {
-        items.groupBy { row ->
-            BudgetMath.toLocalDate(row.transaction.timestampEpochMillis, zoneId)
-        }
-    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(onBack) {
                 var totalDx = 0f
                 var handled = false
                 detectHorizontalDragGestures(
@@ -108,7 +92,6 @@ fun HistoryScreen(
             }
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -135,9 +118,9 @@ fun HistoryScreen(
                 )
                 Text(
                     text = if (mode == AppMode.BUDGET) {
-                        "${items.size} budget entries · swipe left to return"
+                        "$totalCount budget entries · swipe left to return"
                     } else {
-                        "${items.size} savings contributions · swipe left to return"
+                        "$totalCount savings contributions · swipe left to return"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = BudgetPalette.TextSecondary
@@ -147,13 +130,12 @@ fun HistoryScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Category Filter Chips
         if (categories.isNotEmpty()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                item {
+                item(key = "filter_all") {
                     FilterChip(
                         selected = selectedFilterCategoryId == null,
                         onClick = { onSelectFilterCategory(null) },
@@ -177,9 +159,7 @@ fun HistoryScreen(
                     val selected = selectedFilterCategoryId == cat.id
                     FilterChip(
                         selected = selected,
-                        onClick = {
-                            onSelectFilterCategory(if (selected) null else cat.id)
-                        },
+                        onClick = { onSelectFilterCategory(if (selected) null else cat.id) },
                         label = { Text(cat.name) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = catColor.copy(alpha = 0.25f),
@@ -199,7 +179,7 @@ fun HistoryScreen(
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        if (items.isEmpty()) {
+        if (groups.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -237,24 +217,22 @@ fun HistoryScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 20.dp)
             ) {
-                groupedByDate.forEach { (date, dayItems) ->
-                    item(key = "header_$date") {
-                        val headerText = when (date) {
-                            today -> "Today"
-                            today.minusDays(1) -> "Yesterday"
-                            else -> date.format(headerDateFormatter)
-                        }
+                groups.forEach { group ->
+                    item(key = "header_${group.label}", contentType = "header") {
                         Text(
-                            text = headerText,
+                            text = group.label,
                             style = MaterialTheme.typography.labelLarge,
                             color = BudgetPalette.TextSecondary,
                             modifier = Modifier.padding(top = 8.dp, bottom = 2.dp, start = 4.dp)
                         )
                     }
-                    items(dayItems, key = { it.transaction.id }) { row ->
+                    items(
+                        items = group.items,
+                        key = { it.transaction.id },
+                        contentType = { "tx" }
+                    ) { row ->
                         TransactionCard(
                             row = row,
-                            zoneId = zoneId,
                             onDelete = { onDeleteTransaction(row.transaction.id) }
                         )
                     }
@@ -267,15 +245,10 @@ fun HistoryScreen(
 @Composable
 private fun TransactionCard(
     row: HistoryRowItem,
-    zoneId: ZoneId,
     onDelete: () -> Unit
 ) {
     val tx = row.transaction
     val catColor = Color(row.categoryColorArgb)
-    val timeText = Instant.ofEpochMilli(tx.timestampEpochMillis)
-        .atZone(zoneId)
-        .toLocalTime()
-        .format(timeFormatter)
 
     val signedText = if (tx.isAddition) {
         "+${BudgetMath.formatCents(tx.amountCents)}"
@@ -359,7 +332,7 @@ private fun TransactionCard(
                     )
                 }
                 Text(
-                    text = timeText,
+                    text = row.formattedTime,
                     style = MaterialTheme.typography.labelSmall,
                     color = BudgetPalette.TextMuted
                 )

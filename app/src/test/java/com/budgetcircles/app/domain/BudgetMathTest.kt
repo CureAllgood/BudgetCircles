@@ -219,4 +219,17 @@ class BudgetMathTest {
         // 200 (budLinked) + 600 (budOther) + 300 (savStandalone) = 1100 (savLinked not double counted)
         assertEquals(1100_00L, BudgetMath.totalAllocatedMonthlyCents(bMetrics, sMetrics))
     }
+
+    @Test
+    fun fastCurrencyFormatter_handlesEdgeCases() {
+        assertEquals("$0.00", BudgetMath.formatCents(0L))
+        assertEquals("$0.05", BudgetMath.formatCents(5L))
+        assertEquals("+$1,234.50", BudgetMath.formatCents(1234_50L, showPlusSign = true))
+        assertEquals("-$9,876.05", BudgetMath.formatCents(-9876_05L))
+        assertEquals("$1,000,000.00", BudgetMath.formatCents(100_000_000L))
+
+        assertEquals("$2,500", BudgetMath.formatWholeOrExactCents(2500_00L))
+        assertEquals("$12.50", BudgetMath.formatWholeOrExactCents(12_50L))
+        assertEquals("-$40", BudgetMath.formatWholeOrExactCents(-40_00L))
+    }
 }

@@ -22,7 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -49,19 +50,20 @@ import com.budgetcircles.app.ui.theme.BudgetPalette
 import kotlin.math.hypot
 
 /**
- * Multi-colored concentric budget/savings circles.
+ * High-performance multi-colored concentric budget/savings circles.
  *
- * Interaction model matching the spec:
- * - Tapping on the concentric rings themselves swaps the outer and inner circle (Week <-> Month).
- * - Tapping inside the center of the circles opens the numpad (or focuses it on Fold inner screen).
- * - In miniMode (swiped-up top-left state), renders a crisp compact version without inner labels.
+ * Optimizations:
+ * - Animated ring sweeps are read ONLY inside the Canvas draw phase (zero recomposition per frame).
+ * - Center readout fades via GPU graphicsLayer using expandProgress() lambda (zero recomposition during swipe-up).
+ * - Zero list allocations inside DrawScope.
  */
 @Composable
 fun ConcentricBudgetCircles(
     outerRing: RingSummary,
     innerRing: RingSummary,
     size: Dp,
-    miniMode: Boolean = false,
+    expandProgress: () -> Float,
+    isMiniInteractive: Boolean,
     showTapKeypadHint: Boolean = true,
     onRingsTapped: () -> Unit,
     onCenterTapped: () -> Unit,
@@ -69,7 +71,7 @@ fun ConcentricBudgetCircles(
 ) {
     val haptic = LocalHapticFeedback.current
 
-    val animatedOuterProgress by animateFloatAsState(
+    val animatedOuterProgress: State<Float> = animateFloatAsState(
         targetValue = outerRing.totalSweepFraction,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -77,7 +79,7 @@ fun ConcentricBudgetCircles(
         ),
         label = "outerProgress"
     )
-    val animatedInnerProgress by animateFloatAsState(
+    val animatedInnerProgress: State<Float> = animateFloatAsState(
         targetValue = innerRing.totalSweepFraction,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -86,20 +88,12 @@ fun ConcentricBudgetCircles(
         label = "innerProgress"
     )
 
-    val outerScale = if (outerRing.totalSweepFraction > 0.0001f) {
-        (animatedOuterProgress / outerRing.totalSweepFraction).coerceIn(0f, 1.2f)
-    } else 0f
-
-    val innerScale = if (innerRing.totalSweepFraction > 0.0001f) {
-        (animatedInnerProgress / innerRing.totalSweepFraction).coerceIn(0f, 1.2f)
-    } else 0f
-
     Box(
         modifier = modifier
             .size(size)
-            .pointerInput(miniMode, onRingsTapped, onCenterTapped) {
+            .pointerInput(isMiniInteractive, onRingsTapped, onCenterTapped) {
                 detectTapGestures { offset ->
-                    if (miniMode) {
+                    if (isMiniInteractive) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onCenterTapped()
                         return@detectTapGestures
@@ -108,8 +102,6 @@ fun ConcentricBudgetCircles(
                     val cy = this.size.height / 2f
                     val dist = hypot(offset.x - cx, offset.y - cy)
                     val maxRadius = minOf(cx, cy)
-                    // Inner boundary: inside ~56% of radius is center (opens numpad);
-                    // annulus between 56% and 100% is the concentric circles (swaps week <-> month).
                     if (dist < maxRadius * 0.56f) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onCenterTapped()
@@ -122,56 +114,67 @@ fun ConcentricBudgetCircles(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val exp = expandProgress()
             val canvasDim = minOf(this.size.width, this.size.height)
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
 
-            val outerStroke = if (miniMode) canvasDim * 0.11f else canvasDim * 0.072f
-            val innerStroke = if (miniMode) canvasDim * 0.095f else canvasDim * 0.062f
-            val ringGap = if (miniMode) canvasDim * 0.065f else canvasDim * 0.048f
+            // Slightly thicker relative stroke when scaled down to mini top-left so rings remain crisp
+            val outerStroke = canvasDim * (0.072f + 0.036f * exp)
+            val innerStroke = canvasDim * (0.062f + 0.032f * exp)
+            val ringGap = canvasDim * (0.048f + 0.016f * exp)
 
-            val outerRadius = (canvasDim / 2f) - outerStroke / 2f - (if (miniMode) 2f else 6f)
+            val outerRadius = (canvasDim / 2f) - outerStroke / 2f - 5f
             val innerRadius = outerRadius - outerStroke / 2f - ringGap - innerStroke / 2f
 
-            // Subtle inner center disc to hint tappable area in full mode
-            if (!miniMode) {
+            val centerDiscAlpha = (1f - exp * 1.8f).coerceIn(0f, 1f) * 0.045f
+            if (centerDiscAlpha > 0.002f) {
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.045f),
+                    color = Color.White.copy(alpha = centerDiscAlpha),
                     radius = (innerRadius - innerStroke / 2f - 8f).coerceAtLeast(10f),
                     center = center
                 )
             }
 
-            // Draw outer ring track & multi-colored segments
+            val outerTarget = outerRing.totalSweepFraction
+            val outerScale = if (outerTarget > 0.0001f) {
+                (animatedOuterProgress.value / outerTarget).coerceIn(0f, 1.2f)
+            } else 0f
+
+            val innerTarget = innerRing.totalSweepFraction
+            val innerScale = if (innerTarget > 0.0001f) {
+                (animatedInnerProgress.value / innerTarget).coerceIn(0f, 1.2f)
+            } else 0f
+
             drawSegmentedRing(
                 center = center,
                 radius = outerRadius,
                 strokeWidth = outerStroke,
                 segments = outerRing.segments,
                 scaleFactor = outerScale,
-                trackAlpha = if (miniMode) 0.16f else 0.14f,
-                segmentGapDegrees = if (miniMode) 3.5f else 2.2f
+                trackAlpha = 0.14f + 0.03f * exp,
+                segmentGapDegrees = 2.2f + 1.2f * exp
             )
 
-            // Draw inner ring track & multi-colored segments
             drawSegmentedRing(
                 center = center,
                 radius = innerRadius,
                 strokeWidth = innerStroke,
                 segments = innerRing.segments,
                 scaleFactor = innerScale,
-                trackAlpha = if (miniMode) 0.14f else 0.11f,
-                segmentGapDegrees = if (miniMode) 4.0f else 2.6f
+                trackAlpha = 0.11f + 0.03f * exp,
+                segmentGapDegrees = 2.6f + 1.2f * exp
             )
         }
 
-        if (!miniMode) {
-            CenterRingReadout(
-                outerRing = outerRing,
-                innerRing = innerRing,
-                showTapKeypadHint = showTapKeypadHint,
-                circleSize = size
-            )
-        }
+        CenterRingReadout(
+            outerRing = outerRing,
+            innerRing = innerRing,
+            showTapKeypadHint = showTapKeypadHint,
+            circleSize = size,
+            modifier = Modifier.graphicsLayer {
+                alpha = (1f - expandProgress() * 2.4f).coerceIn(0f, 1f)
+            }
+        )
     }
 }
 
@@ -188,7 +191,6 @@ private fun DrawScope.drawSegmentedRing(
     val topLeft = Offset(center.x - radius, center.y - radius)
     val arcSize = Size(radius * 2f, radius * 2f)
 
-    // Background 360 track
     drawArc(
         color = Color.White.copy(alpha = trackAlpha),
         startAngle = 0f,
@@ -201,11 +203,19 @@ private fun DrawScope.drawSegmentedRing(
 
     if (segments.isEmpty() || scaleFactor <= 0.001f) return
 
-    var currentAngle = -90f // Start at 12 o'clock
-    val activeSegments = segments.filter { it.sweepFraction > 0.001f }
-    val multi = activeSegments.size > 1
+    var activeCount = 0
+    for (i in segments.indices) {
+        if (segments[i].sweepFraction > 0.001f) activeCount++
+    }
+    if (activeCount == 0) return
 
-    activeSegments.forEach { segment ->
+    val multi = activeCount > 1
+    val segStroke = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+    var currentAngle = -90f
+
+    for (i in segments.indices) {
+        val segment = segments[i]
+        if (segment.sweepFraction <= 0.001f) continue
         val rawSweep = (segment.sweepFraction * 360f * scaleFactor).coerceAtLeast(0f)
         if (rawSweep > 0.4f) {
             val gap = if (multi && rawSweep > segmentGapDegrees * 2.2f) segmentGapDegrees else 0f
@@ -218,7 +228,7 @@ private fun DrawScope.drawSegmentedRing(
                 useCenter = false,
                 topLeft = topLeft,
                 size = arcSize,
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                style = segStroke
             )
         }
         currentAngle += rawSweep
@@ -230,7 +240,8 @@ private fun CenterRingReadout(
     outerRing: RingSummary,
     innerRing: RingSummary,
     showTapKeypadHint: Boolean,
-    circleSize: Dp
+    circleSize: Dp,
+    modifier: Modifier = Modifier
 ) {
     val isCompact = circleSize < 225.dp
     val outerLabel = when (outerRing.mode) {
@@ -249,7 +260,7 @@ private fun CenterRingReadout(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
-        modifier = Modifier.padding(horizontal = if (isCompact) 24.dp else 34.dp)
+        modifier = modifier.padding(horizontal = if (isCompact) 24.dp else 34.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

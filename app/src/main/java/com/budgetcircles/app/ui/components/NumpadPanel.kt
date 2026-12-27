@@ -1,7 +1,6 @@
 package com.budgetcircles.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -68,14 +67,12 @@ import com.budgetcircles.app.ui.CategoryIcons
 import com.budgetcircles.app.ui.theme.BudgetPalette
 
 /**
- * ATM-style auto-cents numpad matching Slide 3 and user requirements:
- * - Top button shows the selected category with accent color matching category color.
- * - Textbox right below the category button lets the user attach a note.
- * - ATM auto-cents amount display (typing 1-2-5-0 -> $12.50) with backspace button on the display.
- * - Exact 4x3 keypad: 1-9, +/-, 0, and "Enter" (text word, not a symbol).
- * - +/- defaults to subtract (-) in Budget mode and add (+) in Savings mode.
+ * Low-latency ATM-style auto-cents numpad.
+ *
+ * Scoped sub-composables ensure tapping digits ONLY recomposes the amount display text,
+ * keeping the category selector, note field, and 4x3 keypad grid skipped for instant response.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NumpadPanel(
     mode: AppMode,
@@ -96,18 +93,12 @@ fun NumpadPanel(
     onEnter: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     var showCategoryPicker by remember { mutableStateOf(false) }
 
-    val targetAccent = selectedCategory?.let { Color(it.colorArgb) }
+    val categoryAccent = selectedCategory?.let { Color(it.colorArgb) }
         ?: if (mode == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
-    val categoryAccent by animateColorAsState(targetValue = targetAccent, label = "categoryAccent")
-
-    val signColor by animateColorAsState(
-        targetValue = if (isAddition) BudgetPalette.AddEmerald else BudgetPalette.SubtractCoral,
-        label = "signColor"
-    )
+    val signColor = if (isAddition) BudgetPalette.AddEmerald else BudgetPalette.SubtractCoral
 
     Column(
         modifier = modifier
@@ -115,340 +106,48 @@ fun NumpadPanel(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top header: optional back button + Category selector button + Note field
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (showBackButton) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(BudgetPalette.CardGlass)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to circles",
-                            tint = BudgetPalette.TextPrimary
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                }
-
-                // Category Selector Button (accent color matches category color)
-                Surface(
-                    onClick = { if (categories.isNotEmpty()) showCategoryPicker = true },
-                    shape = RoundedCornerShape(16.dp),
-                    color = categoryAccent.copy(alpha = 0.18f),
-                    border = BorderStroke(2.dp, categoryAccent),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(categoryAccent.copy(alpha = 0.25f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = CategoryIcons.iconFor(selectedCategory?.iconKey ?: "star"),
-                                    contentDescription = null,
-                                    tint = categoryAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = selectedCategory?.name ?: "No Categories",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = BudgetPalette.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (mode == AppMode.BUDGET) "Budget category" else "Savings goal",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = categoryAccent.copy(alpha = 0.9f),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Change category",
-                            tint = categoryAccent
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Note Textbox directly below the category button
-            OutlinedTextField(
-                value = note,
-                onValueChange = onNoteChanged,
-                placeholder = {
-                    Text(
-                        text = if (mode == AppMode.BUDGET) "Attach a note to this purchase..." else "Attach a note to this contribution...",
-                        color = BudgetPalette.TextMuted,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.EditNote,
-                        contentDescription = null,
-                        tint = categoryAccent.copy(alpha = 0.85f)
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = categoryAccent,
-                    unfocusedBorderColor = categoryAccent.copy(alpha = 0.35f),
-                    focusedTextColor = BudgetPalette.TextPrimary,
-                    unfocusedTextColor = BudgetPalette.TextPrimary,
-                    cursorColor = categoryAccent,
-                    focusedContainerColor = Color.Black.copy(alpha = 0.22f),
-                    unfocusedContainerColor = Color.Black.copy(alpha = 0.16f)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        CategoryAndNoteHeader(
+            mode = mode,
+            selectedCategory = selectedCategory,
+            categoryAccent = categoryAccent,
+            note = note,
+            showBackButton = showBackButton,
+            canPickCategory = categories.isNotEmpty(),
+            onBack = onBack,
+            onOpenPicker = { showCategoryPicker = true },
+            onNoteChanged = onNoteChanged,
+            onDoneKeyboard = { focusManager.clearFocus() }
+        )
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // ATM-style Amount Display with Backspace button right on the display
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color.Black.copy(alpha = 0.26f),
-                border = BorderStroke(1.dp, signColor.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    // Sign badge
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleSign()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        color = signColor.copy(alpha = 0.2f),
-                        border = BorderStroke(1.dp, signColor.copy(alpha = 0.6f))
-                    ) {
-                        Text(
-                            text = if (isAddition) "+ ADD" else "− SUB",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = signColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-
-                    // ATM formatted amount
-                    val prefix = if (isAddition) "+" else "-"
-                    Text(
-                        text = "$prefix${BudgetMath.formatCents(amountCents)}",
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (amountCents == 0L) BudgetPalette.TextMuted else BudgetPalette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 10.dp)
-                    )
-
-                    // Backspace button on the display (long press clears)
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(BudgetPalette.CardGlass)
-                            .combinedClickable(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onBackspace()
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onClear()
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                            contentDescription = "Backspace digit (long press to clear)",
-                            tint = if (amountCents > 0L) BudgetPalette.TextPrimary else BudgetPalette.TextMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            // Linked Savings live callout when subtracting from a linked Budget category
-            AnimatedVisibility(visible = mode == AppMode.BUDGET && !isAddition && linkedSavingsCategory != null) {
-                linkedSavingsCategory?.let { savingsCat ->
-                    val amountPreview = if (amountCents > 0L) BudgetMath.formatCents(amountCents) else "amount"
-                    Row(
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(BudgetPalette.AddEmerald.copy(alpha = 0.16f))
-                            .border(
-                                1.dp,
-                                BudgetPalette.AddEmerald.copy(alpha = 0.4f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowOutward,
-                            contentDescription = null,
-                            tint = BudgetPalette.AddEmerald,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "Also adds $amountPreview to ${savingsCat.name} savings",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = BudgetPalette.AddEmerald,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
+        AmountDisplaySection(
+            mode = mode,
+            amountCents = amountCents,
+            isAddition = isAddition,
+            signColor = signColor,
+            linkedSavingsCategory = linkedSavingsCategory,
+            onToggleSign = onToggleSign,
+            onBackspace = onBackspace,
+            onClear = onClear
+        )
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Exact 4x3 Numpad Grid: 1 2 3 / 4 5 6 / 7 8 9 / +- 0 Enter
-        Column(
+        KeypadGrid(
+            signColor = signColor,
+            categoryAccent = categoryAccent,
+            enterEnabled = amountCents > 0L && selectedCategory != null,
+            onDigit = onDigit,
+            onToggleSign = onToggleSign,
+            onEnter = {
+                focusManager.clearFocus()
+                onEnter()
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val digitRows = listOf(
-                listOf(1, 2, 3),
-                listOf(4, 5, 6),
-                listOf(7, 8, 9)
-            )
-            digitRows.forEach { row ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    row.forEach { digit ->
-                        NumpadKey(
-                            label = digit.toString(),
-                            containerColor = BudgetPalette.CardGlass,
-                            borderColor = Color.White.copy(alpha = 0.14f),
-                            textColor = BudgetPalette.TextPrimary,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onDigit(digit)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-                }
-            }
-
-            // Bottom row: +- | 0 | Enter (text word "Enter", NOT a symbol!)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                NumpadKey(
-                    label = "+/−",
-                    containerColor = signColor.copy(alpha = 0.22f),
-                    borderColor = signColor.copy(alpha = 0.65f),
-                    textColor = signColor,
-                    fontSizeSp = 22,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleSign()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
-
-                NumpadKey(
-                    label = "0",
-                    containerColor = BudgetPalette.CardGlass,
-                    borderColor = Color.White.copy(alpha = 0.14f),
-                    textColor = BudgetPalette.TextPrimary,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onDigit(0)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
-
-                val enterEnabled = amountCents > 0L && selectedCategory != null
-                NumpadKey(
-                    label = "Enter",
-                    containerColor = if (enterEnabled) categoryAccent else categoryAccent.copy(alpha = 0.25f),
-                    borderColor = if (enterEnabled) categoryAccent else categoryAccent.copy(alpha = 0.4f),
-                    textColor = if (enterEnabled) Color(0xFF04121F) else BudgetPalette.TextSecondary,
-                    fontSizeSp = 19,
-                    onClick = {
-                        if (enterEnabled) {
-                            focusManager.clearFocus()
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onEnter()
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                )
-            }
-        }
+                .weight(1f)
+        )
     }
 
     if (showCategoryPicker) {
@@ -528,6 +227,364 @@ fun NumpadPanel(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CategoryAndNoteHeader(
+    mode: AppMode,
+    selectedCategory: BudgetCategory?,
+    categoryAccent: Color,
+    note: String,
+    showBackButton: Boolean,
+    canPickCategory: Boolean,
+    onBack: () -> Unit,
+    onOpenPicker: () -> Unit,
+    onNoteChanged: (String) -> Unit,
+    onDoneKeyboard: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showBackButton) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(BudgetPalette.CardGlass)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to circles",
+                        tint = BudgetPalette.TextPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+            }
+
+            Surface(
+                onClick = { if (canPickCategory) onOpenPicker() },
+                shape = RoundedCornerShape(16.dp),
+                color = categoryAccent.copy(alpha = 0.18f),
+                border = BorderStroke(2.dp, categoryAccent),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(54.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(categoryAccent.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = CategoryIcons.iconFor(selectedCategory?.iconKey ?: "star"),
+                                contentDescription = null,
+                                tint = categoryAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selectedCategory?.name ?: "No Categories",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = BudgetPalette.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (mode == AppMode.BUDGET) "Budget category" else "Savings goal",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = categoryAccent.copy(alpha = 0.9f),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Change category",
+                        tint = categoryAccent
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = note,
+            onValueChange = onNoteChanged,
+            placeholder = {
+                Text(
+                    text = if (mode == AppMode.BUDGET) "Attach a note to this purchase..." else "Attach a note to this contribution...",
+                    color = BudgetPalette.TextMuted,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.EditNote,
+                    contentDescription = null,
+                    tint = categoryAccent.copy(alpha = 0.85f)
+                )
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDoneKeyboard() }),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = categoryAccent,
+                unfocusedBorderColor = categoryAccent.copy(alpha = 0.35f),
+                focusedTextColor = BudgetPalette.TextPrimary,
+                unfocusedTextColor = BudgetPalette.TextPrimary,
+                cursorColor = categoryAccent,
+                focusedContainerColor = Color.Black.copy(alpha = 0.22f),
+                unfocusedContainerColor = Color.Black.copy(alpha = 0.16f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AmountDisplaySection(
+    mode: AppMode,
+    amountCents: Long,
+    isAddition: Boolean,
+    signColor: Color,
+    linkedSavingsCategory: BudgetCategory?,
+    onToggleSign: () -> Unit,
+    onBackspace: () -> Unit,
+    onClear: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color.Black.copy(alpha = 0.26f),
+            border = BorderStroke(1.dp, signColor.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleSign()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = signColor.copy(alpha = 0.2f),
+                    border = BorderStroke(1.dp, signColor.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = if (isAddition) "+ ADD" else "− SUB",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = signColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+
+                val prefix = if (isAddition) "+" else "-"
+                Text(
+                    text = "$prefix${BudgetMath.formatCents(amountCents)}",
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (amountCents == 0L) BudgetPalette.TextMuted else BudgetPalette.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 10.dp)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(BudgetPalette.CardGlass)
+                        .combinedClickable(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onBackspace()
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onClear()
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                        contentDescription = "Backspace digit (long press to clear)",
+                        tint = if (amountCents > 0L) BudgetPalette.TextPrimary else BudgetPalette.TextMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = mode == AppMode.BUDGET && !isAddition && linkedSavingsCategory != null) {
+            linkedSavingsCategory?.let { savingsCat ->
+                val amountPreview = if (amountCents > 0L) BudgetMath.formatCents(amountCents) else "amount"
+                Row(
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BudgetPalette.AddEmerald.copy(alpha = 0.16f))
+                        .border(
+                            1.dp,
+                            BudgetPalette.AddEmerald.copy(alpha = 0.4f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowOutward,
+                        contentDescription = null,
+                        tint = BudgetPalette.AddEmerald,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Also adds $amountPreview to ${savingsCat.name} savings",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BudgetPalette.AddEmerald,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val digitRows = listOf(
+    listOf(1, 2, 3),
+    listOf(4, 5, 6),
+    listOf(7, 8, 9)
+)
+
+@Composable
+private fun KeypadGrid(
+    signColor: Color,
+    categoryAccent: Color,
+    enterEnabled: Boolean,
+    onDigit: (Int) -> Unit,
+    onToggleSign: () -> Unit,
+    onEnter: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        digitRows.forEach { row ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                row.forEach { digit ->
+                    NumpadKey(
+                        label = digit.toString(),
+                        containerColor = BudgetPalette.CardGlass,
+                        borderColor = Color.White.copy(alpha = 0.14f),
+                        textColor = BudgetPalette.TextPrimary,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDigit(digit)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            NumpadKey(
+                label = "+/−",
+                containerColor = signColor.copy(alpha = 0.22f),
+                borderColor = signColor.copy(alpha = 0.65f),
+                textColor = signColor,
+                fontSizeSp = 22,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleSign()
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+
+            NumpadKey(
+                label = "0",
+                containerColor = BudgetPalette.CardGlass,
+                borderColor = Color.White.copy(alpha = 0.14f),
+                textColor = BudgetPalette.TextPrimary,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDigit(0)
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+
+            NumpadKey(
+                label = "Enter",
+                containerColor = if (enterEnabled) categoryAccent else categoryAccent.copy(alpha = 0.25f),
+                borderColor = if (enterEnabled) categoryAccent else categoryAccent.copy(alpha = 0.4f),
+                textColor = if (enterEnabled) Color(0xFF04121F) else BudgetPalette.TextSecondary,
+                fontSizeSp = 19,
+                onClick = {
+                    if (enterEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onEnter()
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
         }
     }
 }

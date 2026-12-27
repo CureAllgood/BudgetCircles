@@ -1,7 +1,7 @@
 package com.budgetcircles.app.ui.components
 
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,11 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.runtime.remember
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowOutward
@@ -47,43 +42,46 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.budgetcircles.app.domain.BudgetMath
 import com.budgetcircles.app.domain.CategoryMetrics
 import com.budgetcircles.app.domain.RingSummary
 import com.budgetcircles.app.model.AppMode
-import com.budgetcircles.app.model.BudgetCategory
 import com.budgetcircles.app.model.SavingsGoalMode
 import com.budgetcircles.app.model.Timeframe
 import com.budgetcircles.app.ui.CategoryIcons
 import com.budgetcircles.app.ui.theme.BudgetPalette
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import kotlin.math.abs
-
-private val targetDateFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
+import kotlin.math.roundToInt
 
 /**
  * Main Opening Screen pane (also the Left Half on Galaxy Z Fold 8 inner screen).
  *
- * Gestures:
- * - Swipe LEFT: toggles Budget <-> Savings mode.
- * - Swipe RIGHT: opens Transactions (Budget mode) or Savings Contributions (Savings mode).
- * - Swipe UP: slides & shrinks concentric circles to top-left (tiny) and expands the full list of categories.
- * - Swipe DOWN: collapses the circles back to center.
- * - Tap on the concentric rings: swaps outer and inner circle (Week <-> Month).
- * - Tap inside the circles: opens the numpad (or focuses numpad on Fold inner screen).
+ * Performance architecture:
+ * - Uses a SINGLE float animation (expandProgress: 0f -> 1f) read strictly inside
+ *   GPU graphicsLayer and lambda offset{} blocks — zero recompositions & zero relayouts
+ *   at 120 FPS while swiping up/down.
+ * - Pre-resolved linkedSavingsName & formattedTargetDate come from CategoryMetrics
+ *   (zero HashMap/DateTimeFormatter work during composition).
  */
 @Composable
 fun CirclesDashboardPane(
@@ -93,7 +91,6 @@ fun CirclesDashboardPane(
     innerRing: RingSummary,
     dailySafeToSpendCents: Long,
     metrics: List<CategoryMetrics>,
-    allSavingsCategories: List<BudgetCategory>,
     selectedCategoryId: String?,
     isExpanded: Boolean,
     isDualPaneFold: Boolean,
@@ -107,7 +104,16 @@ fun CirclesDashboardPane(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val savingsLookup = allSavingsCategories.associateBy { it.id }
+    val density = LocalDensity.current
+
+    val expandProgressState = animateFloatAsState(
+        targetValue = if (isExpanded) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "expandProgress"
+    )
 
     BoxWithConstraints(
         modifier = modifier
@@ -142,20 +148,16 @@ fun CirclesDashboardPane(
                             gestureHandled = true
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (totalDx < 0f) {
-                                // Swipe left -> switch Budget <-> Savings
                                 onSwipeLeftToggleMode()
                             } else {
-                                // Swipe right -> History (Transactions / Savings Contributions)
                                 onSwipeRightOpenHistory()
                             }
                         } else if (abs(totalDy) > threshold && abs(totalDy) > abs(totalDx) * 1.25f) {
                             gestureHandled = true
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (totalDy < 0f && !isExpanded) {
-                                // Swipe up -> shrink circles to top-left & expand category list
                                 onToggleExpanded(true)
                             } else if (totalDy > 0f && isExpanded) {
-                                // Swipe down -> return circles to center
                                 onToggleExpanded(false)
                             }
                         }
@@ -173,172 +175,43 @@ fun CirclesDashboardPane(
         )
         val miniCircleSize = 58.dp
 
-        val circleSize by animateDpAsState(
-            targetValue = if (isExpanded) miniCircleSize else fullCircleSize,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "circleSize"
-        )
+        val fullCirclePx = with(density) { fullCircleSize.toPx() }
+        val miniScale = (with(density) { miniCircleSize.toPx() } / fullCirclePx).coerceIn(0.15f, 1f)
 
-        val circleOffsetX by animateDpAsState(
-            targetValue = if (isExpanded) 0.dp else ((availableWidth - fullCircleSize) / 2f).coerceAtLeast(0.dp),
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "circleOffsetX"
-        )
+        val collapsedCircleX = with(density) {
+            ((availableWidth - fullCircleSize) / 2f).coerceAtLeast(0.dp).toPx()
+        }
+        val collapsedCircleY = with(density) { 56.dp.toPx() }
+        val expandedCircleY = with(density) { 2.dp.toPx() }
 
-        val circleOffsetY by animateDpAsState(
-            targetValue = if (isExpanded) 2.dp else 56.dp,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "circleOffsetY"
-        )
+        val expandedListTopDp = 74.dp
+        val collapsedListExtraDp = (56.dp + fullCircleSize + 18.dp) - expandedListTopDp
+        val collapsedListExtraPx = with(density) { collapsedListExtraDp.toPx() }
 
-        val listTopPadding by animateDpAsState(
-            targetValue = if (isExpanded) 74.dp else (56.dp + fullCircleSize + 18.dp),
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "listTopPadding"
-        )
-
-        // Top Bar: changes gracefully between collapsed (centered mode pill) and expanded (beside tiny top-left circles)
-        Row(
+        // Top Bar
+        DashboardTopBar(
+            mode = mode,
+            outerTimeframe = outerTimeframe,
+            outerRing = outerRing,
+            dailySafeToSpendCents = dailySafeToSpendCents,
+            isExpanded = isExpanded,
+            onSwapRings = onSwapRings,
+            onSwipeLeftToggleMode = onSwipeLeftToggleMode,
+            onSwipeRightOpenHistory = onSwipeRightOpenHistory,
+            onOpenSettings = onOpenSettings,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .align(Alignment.TopCenter),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            if (isExpanded) {
-                // Space reserved on the left for the tiny animated circles
-                Spacer(modifier = Modifier.width(68.dp))
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onSwapRings() }
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (mode == AppMode.BUDGET) "Budget" else "Savings",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = BudgetPalette.TextPrimary
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = BudgetPalette.CardGlass
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (outerTimeframe == Timeframe.WEEK) "Week" else "Month",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = BudgetPalette.TextSecondary
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.SwapVert,
-                                    contentDescription = "Swap week and month",
-                                    tint = BudgetPalette.TextSecondary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-                        }
-                    }
-                    val summaryLine = if (mode == AppMode.BUDGET) {
-                        val dailyNote = if (dailySafeToSpendCents > 0L) {
-                            " · ~${BudgetMath.formatWholeOrExactCents(dailySafeToSpendCents)}/day"
-                        } else ""
-                        "${BudgetMath.formatCents(outerRing.totalCurrentCents)} left$dailyNote"
-                    } else {
-                        "${BudgetMath.formatCents(outerRing.totalCurrentCents)} of ${BudgetMath.formatWholeOrExactCents(outerRing.totalTargetCents)}"
-                    }
-                    Text(
-                        text = summaryLine,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = BudgetPalette.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            } else {
-                // Left History icon button (tap complement to swipe-right)
-                IconButton(
-                    onClick = onSwipeRightOpenHistory,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(BudgetPalette.CardGlass)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = if (mode == AppMode.BUDGET) "Transaction history" else "Savings contributions",
-                        tint = BudgetPalette.TextPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                .align(Alignment.TopCenter)
+        )
 
-                // Mode Switch Pill (tap complement to swipe-left)
-                val accent = if (mode == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
-                Surface(
-                    onClick = onSwipeLeftToggleMode,
-                    shape = CircleShape,
-                    color = accent.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (mode == AppMode.BUDGET) "Budget Mode" else "Savings Mode",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = BudgetPalette.TextPrimary
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.SwapHoriz,
-                            contentDescription = "Swipe left to switch mode",
-                            tint = accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-
-            // Top-Right Gear Icon Button (Slide 2)
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(BudgetPalette.CardGlass)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Manage categories & amounts",
-                    tint = BudgetPalette.TextPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-
-        // Animated Concentric Circles: centered large when collapsed, tiny top-left when swiped up!
+        // GPU-accelerated Concentric Circles: zero recomposition & zero relayout while morphing to top-left!
         ConcentricBudgetCircles(
             outerRing = outerRing,
             innerRing = innerRing,
-            size = circleSize,
-            miniMode = isExpanded,
+            size = fullCircleSize,
+            expandProgress = { expandProgressState.value },
+            isMiniInteractive = isExpanded,
             showTapKeypadHint = !isDualPaneFold,
             onRingsTapped = onSwapRings,
             onCenterTapped = {
@@ -350,16 +223,27 @@ fun CirclesDashboardPane(
             },
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .offset(x = circleOffsetX, y = circleOffsetY)
+                .graphicsLayer {
+                    val p = expandProgressState.value
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    val s = 1f + (miniScale - 1f) * p
+                    scaleX = s
+                    scaleY = s
+                    translationX = collapsedCircleX * (1f - p)
+                    translationY = collapsedCircleY + (expandedCircleY - collapsedCircleY) * p
+                }
         )
 
-        // Category List Section (matches Slide 2's 2-column layout: [Icon + Title] | [$ left for week/month])
+        // Category List Section: lambda offset{} shifts cleanly during placement pass only (zero recomposition!)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = listTopPadding)
+                .padding(top = expandedListTopDp)
+                .offset {
+                    val y = ((1f - expandProgressState.value) * collapsedListExtraPx).roundToInt()
+                    IntOffset(0, y)
+                }
         ) {
-            // Column headers + swipe-up/down handle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -400,10 +284,9 @@ fun CirclesDashboardPane(
                 )
             } else {
                 val listState = rememberLazyListState()
-                val sheetNestedScroll = remember(isExpanded) {
+                val sheetNestedScroll = remember(isExpanded, onToggleExpanded) {
                     object : NestedScrollConnection {
                         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                            // When collapsed, dragging finger upward on the list expands the drawer
                             if (!isExpanded && available.y < -14f) {
                                 onToggleExpanded(true)
                                 return Offset(0f, available.y)
@@ -416,7 +299,6 @@ fun CirclesDashboardPane(
                             available: Offset,
                             source: NestedScrollSource
                         ): Offset {
-                            // When expanded and at the very top, pulling down collapses circles back to center
                             val atTop = listState.firstVisibleItemIndex == 0 &&
                                 listState.firstVisibleItemScrollOffset == 0
                             if (isExpanded && atTop && available.y > 24f) {
@@ -433,13 +315,18 @@ fun CirclesDashboardPane(
                         .weight(1f)
                         .nestedScroll(sheetNestedScroll),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp)
+                    contentPadding = PaddingValues(
+                        bottom = if (isExpanded) 6.dp else collapsedListExtraDp + 6.dp
+                    )
                 ) {
-                    items(metrics, key = { it.category.id }) { item ->
+                    items(
+                        items = metrics,
+                        key = { it.category.id },
+                        contentType = { it.category.mode }
+                    ) { item ->
                         CategoryBudgetRow(
                             metrics = item,
                             outerTimeframe = outerTimeframe,
-                            linkedSavingsName = item.category.linkedSavingsCategoryId?.let { savingsLookup[it]?.name },
                             isSelected = isDualPaneFold && item.category.id == selectedCategoryId,
                             onClick = { onCategoryClicked(item.category.id) }
                         )
@@ -451,10 +338,139 @@ fun CirclesDashboardPane(
 }
 
 @Composable
+private fun DashboardTopBar(
+    mode: AppMode,
+    outerTimeframe: Timeframe,
+    outerRing: RingSummary,
+    dailySafeToSpendCents: Long,
+    isExpanded: Boolean,
+    onSwapRings: () -> Unit,
+    onSwipeLeftToggleMode: () -> Unit,
+    onSwipeRightOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        if (isExpanded) {
+            Spacer(modifier = Modifier.width(68.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onSwapRings)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (mode == AppMode.BUDGET) "Budget" else "Savings",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = BudgetPalette.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = BudgetPalette.CardGlass
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (outerTimeframe == Timeframe.WEEK) "Week" else "Month",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BudgetPalette.TextSecondary
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.SwapVert,
+                                contentDescription = "Swap week and month",
+                                tint = BudgetPalette.TextSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+                val summaryLine = if (mode == AppMode.BUDGET) {
+                    val dailyNote = if (dailySafeToSpendCents > 0L) {
+                        " · ~${BudgetMath.formatWholeOrExactCents(dailySafeToSpendCents)}/day"
+                    } else ""
+                    "${BudgetMath.formatCents(outerRing.totalCurrentCents)} left$dailyNote"
+                } else {
+                    "${BudgetMath.formatCents(outerRing.totalCurrentCents)} of ${BudgetMath.formatWholeOrExactCents(outerRing.totalTargetCents)}"
+                }
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BudgetPalette.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            IconButton(
+                onClick = onSwipeRightOpenHistory,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(BudgetPalette.CardGlass)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = if (mode == AppMode.BUDGET) "Transaction history" else "Savings contributions",
+                    tint = BudgetPalette.TextPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+
+            val accent = if (mode == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
+            Surface(
+                onClick = onSwipeLeftToggleMode,
+                shape = CircleShape,
+                color = accent.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (mode == AppMode.BUDGET) "Budget Mode" else "Savings Mode",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BudgetPalette.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = "Swipe left to switch mode",
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(BudgetPalette.CardGlass)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Settings,
+                contentDescription = "Manage categories & amounts",
+                tint = BudgetPalette.TextPrimary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun CategoryBudgetRow(
     metrics: CategoryMetrics,
     outerTimeframe: Timeframe,
-    linkedSavingsName: String?,
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
@@ -478,7 +494,6 @@ private fun CategoryBudgetRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left Box: [Icon | Title of category] (from Slide 2)
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = if (isSelected) catColor.copy(alpha = 0.24f) else BudgetPalette.CardGlass,
@@ -517,7 +532,9 @@ private fun CategoryBudgetRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (isBudget && linkedSavingsName != null) {
+                    val linkedName = metrics.linkedSavingsName
+                    val formattedTargetDate = metrics.formattedTargetDate
+                    if (isBudget && linkedName != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.ArrowOutward,
@@ -527,7 +544,7 @@ private fun CategoryBudgetRow(
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = "Feeds $linkedSavingsName",
+                                text = "Feeds $linkedName",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
                                 color = BudgetPalette.AddEmerald,
@@ -535,10 +552,9 @@ private fun CategoryBudgetRow(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    } else if (!isBudget && category.savingsGoalMode == SavingsGoalMode.TARGET_DATE && category.targetDateEpochDay != null) {
-                        val dateText = LocalDate.ofEpochDay(category.targetDateEpochDay).format(targetDateFormatter)
+                    } else if (!isBudget && formattedTargetDate != null) {
                         Text(
-                            text = "${BudgetMath.formatWholeOrExactCents(metrics.totalSavedAllTimeCents)}/${BudgetMath.formatWholeOrExactCents(category.targetTotalCents)} · $dateText",
+                            text = "${BudgetMath.formatWholeOrExactCents(metrics.totalSavedAllTimeCents)}/${BudgetMath.formatWholeOrExactCents(category.targetTotalCents)} · $formattedTargetDate",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             color = BudgetPalette.TextSecondary,
@@ -559,7 +575,6 @@ private fun CategoryBudgetRow(
             }
         }
 
-        // Right Box: [$ left for week/month] or [$ saved / goal] with colored border (from Slide 2)
         val rightBorderColor = when {
             isOverBudget -> BudgetPalette.SubtractCoral
             isSavingsPeriodDone -> BudgetPalette.AddEmerald
@@ -597,11 +612,10 @@ private fun CategoryBudgetRow(
                     )
                 }
                 Spacer(modifier = Modifier.height(3.dp))
+                val tf = if (outerTimeframe == Timeframe.WEEK) "wk" else "mo"
                 val subLabel = if (isBudget) {
-                    val tf = if (outerTimeframe == Timeframe.WEEK) "wk" else "mo"
                     if (isOverBudget) "over $tf" else "of ${BudgetMath.formatWholeOrExactCents(targetCents)}/$tf"
                 } else {
-                    val tf = if (outerTimeframe == Timeframe.WEEK) "wk" else "mo"
                     "goal ${BudgetMath.formatWholeOrExactCents(targetCents)}/$tf"
                 }
                 Text(
@@ -612,8 +626,9 @@ private fun CategoryBudgetRow(
                     maxLines = 1
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                val progress = metrics.progressFraction(outerTimeframe)
                 LinearProgressIndicator(
-                    progress = { metrics.progressFraction(outerTimeframe) },
+                    progress = { progress },
                     color = rightBorderColor,
                     trackColor = Color.White.copy(alpha = 0.12f),
                     modifier = Modifier

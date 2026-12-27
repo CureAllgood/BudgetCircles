@@ -1,5 +1,6 @@
 package com.budgetcircles.app.ui
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,13 +12,20 @@ import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.Timeframe
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 enum class ActiveOverlay {
     NONE,
@@ -26,180 +34,348 @@ enum class ActiveOverlay {
     SETTINGS
 }
 
+@Immutable
 data class HistoryRowItem(
     val transaction: CircleTransaction,
     val categoryName: String,
     val categoryIconKey: String,
-    val categoryColorArgb: Long
+    val categoryColorArgb: Long,
+    val formattedTime: String,
+    val dateGroupLabel: String
 )
 
+@Immutable
+data class HistoryDateGroup(
+    val label: String,
+    val items: List<HistoryRowItem>
+)
+
+@Immutable
 data class SnackbarNotice(
     val id: Long = System.currentTimeMillis(),
     val message: String,
     val canUndoDelete: Boolean = false
 )
 
-data class BudgetUiState(
+@Immutable
+data class AppShellState(
     val isReady: Boolean = false,
     val hasCompletedOnboarding: Boolean = false,
     val hasSeenTutorial: Boolean = false,
-    val monthlyBudgetCapCents: Long = 0L,
-    val weekResetDayOfWeek: Int = 1,
-    val allocatedMonthlyCents: Long = 0L,
-    val dailySafeToSpendCents: Long = 0L,
     val activeMode: AppMode = AppMode.BUDGET,
-    val outerTimeframe: Timeframe = Timeframe.WEEK,
-    val innerTimeframe: Timeframe = Timeframe.MONTH,
-    val isCategoryListExpanded: Boolean = false,
     val activeOverlay: ActiveOverlay = ActiveOverlay.NONE,
-    val budgetCategories: List<BudgetCategory> = emptyList(),
-    val savingsCategories: List<BudgetCategory> = emptyList(),
-    val activeMetrics: List<CategoryMetrics> = emptyList(),
-    val allBudgetMetrics: List<CategoryMetrics> = emptyList(),
-    val allSavingsMetrics: List<CategoryMetrics> = emptyList(),
-    val outerRing: RingSummary = RingSummary(Timeframe.WEEK, AppMode.BUDGET, 0L, 0L, emptyList()),
-    val innerRing: RingSummary = RingSummary(Timeframe.MONTH, AppMode.BUDGET, 0L, 0L, emptyList()),
-    val selectedCategory: BudgetCategory? = null,
-    val linkedSavingsForSelected: BudgetCategory? = null,
-    val numpadCents: Long = 0L,
-    val numpadIsAddition: Boolean = false,
-    val numpadNote: String = "",
-    val historyItems: List<HistoryRowItem> = emptyList(),
-    val historyCategoryFilterId: String? = null,
+    val isCategoryListExpanded: Boolean = false,
     val snackbarNotice: SnackbarNotice? = null
 )
 
-private data class InteractionState(
+@Immutable
+data class DashboardUiState(
+    val activeMode: AppMode = AppMode.BUDGET,
+    val outerTimeframe: Timeframe = Timeframe.WEEK,
+    val isCategoryListExpanded: Boolean = false,
+    val outerRing: RingSummary = RingSummary(Timeframe.WEEK, AppMode.BUDGET, 0L, 0L, emptyList()),
+    val innerRing: RingSummary = RingSummary(Timeframe.MONTH, AppMode.BUDGET, 0L, 0L, emptyList()),
+    val dailySafeToSpendCents: Long = 0L,
+    val activeMetrics: List<CategoryMetrics> = emptyList(),
+    val selectedCategoryId: String? = null
+)
+
+@Immutable
+data class NumpadUiState(
+    val activeMode: AppMode = AppMode.BUDGET,
+    val categories: List<BudgetCategory> = emptyList(),
+    val selectedCategory: BudgetCategory? = null,
+    val linkedSavingsForSelected: BudgetCategory? = null,
+    val amountCents: Long = 0L,
+    val isAddition: Boolean = false,
+    val note: String = ""
+)
+
+@Immutable
+data class HistoryUiState(
+    val activeMode: AppMode = AppMode.BUDGET,
+    val categories: List<BudgetCategory> = emptyList(),
+    val selectedFilterCategoryId: String? = null,
+    val groups: List<HistoryDateGroup> = emptyList(),
+    val totalCount: Int = 0
+)
+
+@Immutable
+data class SettingsUiState(
+    val activeMode: AppMode = AppMode.BUDGET,
+    val monthlyBudgetCapCents: Long = 0L,
+    val allocatedMonthlyCents: Long = 0L,
+    val weekResetDayOfWeek: Int = 1,
+    val allBudgetMetrics: List<CategoryMetrics> = emptyList(),
+    val allSavingsMetrics: List<CategoryMetrics> = emptyList(),
+    val savingsCategories: List<BudgetCategory> = emptyList()
+)
+
+private data class ComputedStoreSnapshot(
+    val hasCompletedOnboarding: Boolean = false,
+    val hasSeenTutorial: Boolean = false,
+    val outerTimeframe: Timeframe = Timeframe.WEEK,
+    val monthlyBudgetCapCents: Long = 0L,
+    val weekResetDayOfWeek: Int = 1,
+    val allocatedMonthlyCents: Long = 0L,
+    val budgetCategories: List<BudgetCategory> = emptyList(),
+    val savingsCategories: List<BudgetCategory> = emptyList(),
+    val budgetMetrics: List<CategoryMetrics> = emptyList(),
+    val savingsMetrics: List<CategoryMetrics> = emptyList(),
+    val budgetWeekRing: RingSummary = RingSummary(Timeframe.WEEK, AppMode.BUDGET, 0L, 0L, emptyList()),
+    val budgetMonthRing: RingSummary = RingSummary(Timeframe.MONTH, AppMode.BUDGET, 0L, 0L, emptyList()),
+    val savingsWeekRing: RingSummary = RingSummary(Timeframe.WEEK, AppMode.SAVINGS, 0L, 0L, emptyList()),
+    val savingsMonthRing: RingSummary = RingSummary(Timeframe.MONTH, AppMode.SAVINGS, 0L, 0L, emptyList()),
+    val budgetWeekDailySafe: Long = 0L,
+    val budgetMonthDailySafe: Long = 0L
+)
+
+private data class NavInteractionState(
     val isReady: Boolean = false,
     val activeMode: AppMode = AppMode.BUDGET,
     val isCategoryListExpanded: Boolean = false,
     val activeOverlay: ActiveOverlay = ActiveOverlay.NONE,
     val selectedBudgetCategoryId: String? = null,
     val selectedSavingsCategoryId: String? = null,
-    val numpadCents: Long = 0L,
-    val numpadIsAddition: Boolean = false,
-    val numpadNote: String = "",
     val historyCategoryFilterId: String? = null,
     val snackbarNotice: SnackbarNotice? = null
+)
+
+private data class NumpadInputState(
+    val cents: Long = 0L,
+    val isAddition: Boolean = false,
+    val note: String = ""
 )
 
 class BudgetViewModel(
     private val repository: BudgetRepository
 ) : ViewModel() {
 
-    private val interaction = MutableStateFlow(InteractionState())
+    private val navState = MutableStateFlow(NavInteractionState())
+    private val numpadInput = MutableStateFlow(NumpadInputState())
     private var lastDeletedTransactions: List<CircleTransaction> = emptyList()
 
-    val uiState: StateFlow<BudgetUiState> = combine(
-        repository.state,
-        interaction
-    ) { store, ui ->
-        val budgetCats = store.categories
-            .filter { it.mode == AppMode.BUDGET }
-            .sortedBy { it.sortOrder }
-        val savingsCats = store.categories
-            .filter { it.mode == AppMode.SAVINGS }
-            .sortedBy { it.sortOrder }
+    private val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
+    private val headerDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")
 
-        val budgetMetrics = BudgetMath.computeMetrics(
-            categories = store.categories,
-            transactions = store.transactions,
-            mode = AppMode.BUDGET,
-            weekResetDayOfWeek = store.weekResetDayOfWeek
-        )
-        val savingsMetrics = BudgetMath.computeMetrics(
-            categories = store.categories,
-            transactions = store.transactions,
-            mode = AppMode.SAVINGS,
-            weekResetDayOfWeek = store.weekResetDayOfWeek
-        )
-        val activeMetrics = if (ui.activeMode == AppMode.BUDGET) budgetMetrics else savingsMetrics
+    /**
+     * Heavy metrics & ring geometry are computed off the main thread ONLY when store data mutates.
+     * Typing digits, typing notes, expanding the drawer, or toggling modes do ZERO recomputation.
+     */
+    private val computedStore: StateFlow<ComputedStoreSnapshot> = repository.state
+        .map { store ->
+            val budgetCats = store.categories
+                .filter { it.mode == AppMode.BUDGET }
+                .sortedBy { it.sortOrder }
+            val savingsCats = store.categories
+                .filter { it.mode == AppMode.SAVINGS }
+                .sortedBy { it.sortOrder }
 
-        val outerTf = store.outerTimeframe
-        val innerTf = if (outerTf == Timeframe.WEEK) Timeframe.MONTH else Timeframe.WEEK
-
-        val outerRing = BudgetMath.buildRingSummary(activeMetrics, outerTf, ui.activeMode)
-        val innerRing = BudgetMath.buildRingSummary(activeMetrics, innerTf, ui.activeMode)
-
-        val allocatedMonthly = BudgetMath.totalAllocatedMonthlyCents(budgetMetrics, savingsMetrics)
-        val dailySafe = if (ui.activeMode == AppMode.BUDGET) {
-            BudgetMath.dailySafeToSpendCents(
-                remainingCents = outerRing.totalCurrentCents,
-                timeframe = outerTf,
+            val today = LocalDate.now()
+            val zoneId = ZoneId.systemDefault()
+            val budgetMetrics = BudgetMath.computeMetrics(
+                categories = store.categories,
+                transactions = store.transactions,
+                mode = AppMode.BUDGET,
+                today = today,
+                zoneId = zoneId,
                 weekResetDayOfWeek = store.weekResetDayOfWeek
             )
-        } else {
-            0L
-        }
+            val savingsMetrics = BudgetMath.computeMetrics(
+                categories = store.categories,
+                transactions = store.transactions,
+                mode = AppMode.SAVINGS,
+                today = today,
+                zoneId = zoneId,
+                weekResetDayOfWeek = store.weekResetDayOfWeek
+            )
 
-        val activeCats = if (ui.activeMode == AppMode.BUDGET) budgetCats else savingsCats
-        val desiredCatId = if (ui.activeMode == AppMode.BUDGET) {
-            ui.selectedBudgetCategoryId
-        } else {
-            ui.selectedSavingsCategoryId
-        }
-        val selectedCategory = activeCats.find { it.id == desiredCatId } ?: activeCats.firstOrNull()
+            val budgetWeekRing = BudgetMath.buildRingSummary(budgetMetrics, Timeframe.WEEK, AppMode.BUDGET)
+            val budgetMonthRing = BudgetMath.buildRingSummary(budgetMetrics, Timeframe.MONTH, AppMode.BUDGET)
+            val savingsWeekRing = BudgetMath.buildRingSummary(savingsMetrics, Timeframe.WEEK, AppMode.SAVINGS)
+            val savingsMonthRing = BudgetMath.buildRingSummary(savingsMetrics, Timeframe.MONTH, AppMode.SAVINGS)
 
-        val linkedSavings = if (ui.activeMode == AppMode.BUDGET && selectedCategory?.linkedSavingsCategoryId != null) {
-            savingsCats.find { it.id == selectedCategory.linkedSavingsCategoryId }
+            ComputedStoreSnapshot(
+                hasCompletedOnboarding = store.hasCompletedOnboarding,
+                hasSeenTutorial = store.hasSeenTutorial,
+                outerTimeframe = store.outerTimeframe,
+                monthlyBudgetCapCents = store.monthlyBudgetCapCents,
+                weekResetDayOfWeek = store.weekResetDayOfWeek,
+                allocatedMonthlyCents = BudgetMath.totalAllocatedMonthlyCents(budgetMetrics, savingsMetrics),
+                budgetCategories = budgetCats,
+                savingsCategories = savingsCats,
+                budgetMetrics = budgetMetrics,
+                savingsMetrics = savingsMetrics,
+                budgetWeekRing = budgetWeekRing,
+                budgetMonthRing = budgetMonthRing,
+                savingsWeekRing = savingsWeekRing,
+                savingsMonthRing = savingsMonthRing,
+                budgetWeekDailySafe = BudgetMath.dailySafeToSpendCents(
+                    budgetWeekRing.totalCurrentCents, Timeframe.WEEK, today, store.weekResetDayOfWeek
+                ),
+                budgetMonthDailySafe = BudgetMath.dailySafeToSpendCents(
+                    budgetMonthRing.totalCurrentCents, Timeframe.MONTH, today, store.weekResetDayOfWeek
+                )
+            )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ComputedStoreSnapshot()
+        )
+
+    val shellState: StateFlow<AppShellState> = combine(computedStore, navState) { store, nav ->
+        AppShellState(
+            isReady = nav.isReady,
+            hasCompletedOnboarding = store.hasCompletedOnboarding,
+            hasSeenTutorial = store.hasSeenTutorial,
+            activeMode = nav.activeMode,
+            activeOverlay = nav.activeOverlay,
+            isCategoryListExpanded = nav.isCategoryListExpanded,
+            snackbarNotice = nav.snackbarNotice
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), AppShellState())
+
+    val dashboardState: StateFlow<DashboardUiState> = combine(computedStore, navState) { store, nav ->
+        val isBudget = nav.activeMode == AppMode.BUDGET
+        val outerIsWeek = store.outerTimeframe == Timeframe.WEEK
+        val outerRing = when {
+            isBudget && outerIsWeek -> store.budgetWeekRing
+            isBudget -> store.budgetMonthRing
+            outerIsWeek -> store.savingsWeekRing
+            else -> store.savingsMonthRing
+        }
+        val innerRing = when {
+            isBudget && outerIsWeek -> store.budgetMonthRing
+            isBudget -> store.budgetWeekRing
+            outerIsWeek -> store.savingsMonthRing
+            else -> store.savingsWeekRing
+        }
+        val activeCats = if (isBudget) store.budgetCategories else store.savingsCategories
+        val desiredId = if (isBudget) nav.selectedBudgetCategoryId else nav.selectedSavingsCategoryId
+        val resolvedSelectedId = activeCats.find { it.id == desiredId }?.id ?: activeCats.firstOrNull()?.id
+
+        DashboardUiState(
+            activeMode = nav.activeMode,
+            outerTimeframe = store.outerTimeframe,
+            isCategoryListExpanded = nav.isCategoryListExpanded,
+            outerRing = outerRing,
+            innerRing = innerRing,
+            dailySafeToSpendCents = if (!isBudget) 0L else if (outerIsWeek) store.budgetWeekDailySafe else store.budgetMonthDailySafe,
+            activeMetrics = if (isBudget) store.budgetMetrics else store.savingsMetrics,
+            selectedCategoryId = resolvedSelectedId
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), DashboardUiState())
+
+    /**
+     * Isolated numpad state: tapping digits or typing a note ONLY triggers recomposition inside NumpadPanel.
+     */
+    val numpadState: StateFlow<NumpadUiState> = combine(
+        computedStore,
+        navState,
+        numpadInput
+    ) { store, nav, input ->
+        val isBudget = nav.activeMode == AppMode.BUDGET
+        val activeCats = if (isBudget) store.budgetCategories else store.savingsCategories
+        val desiredId = if (isBudget) nav.selectedBudgetCategoryId else nav.selectedSavingsCategoryId
+        val selectedCat = activeCats.find { it.id == desiredId } ?: activeCats.firstOrNull()
+        val linkedSavings = if (isBudget && selectedCat?.linkedSavingsCategoryId != null) {
+            store.savingsCategories.find { it.id == selectedCat.linkedSavingsCategoryId }
         } else {
             null
         }
+        NumpadUiState(
+            activeMode = nav.activeMode,
+            categories = activeCats,
+            selectedCategory = selectedCat,
+            linkedSavingsForSelected = linkedSavings,
+            amountCents = input.cents,
+            isAddition = input.isAddition,
+            note = input.note
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), NumpadUiState())
 
-        val categoryLookup = store.categories.associateBy { it.id }
-        val modeTransactions = store.transactions
-            .filter { it.mode == ui.activeMode }
-            .filter { tx -> ui.historyCategoryFilterId == null || tx.categoryId == ui.historyCategoryFilterId }
+    /**
+     * History list & date formatting computed on Dispatchers.Default ONLY when History is active.
+     */
+    val historyState: StateFlow<HistoryUiState> = combine(repository.state, navState) { store, nav ->
+        val isBudget = nav.activeMode == AppMode.BUDGET
+        val activeCats = store.categories
+            .filter { it.mode == nav.activeMode }
+            .sortedBy { it.sortOrder }
+
+        if (nav.activeOverlay != ActiveOverlay.HISTORY) {
+            return@combine HistoryUiState(
+                activeMode = nav.activeMode,
+                categories = activeCats,
+                selectedFilterCategoryId = nav.historyCategoryFilterId,
+                groups = emptyList(),
+                totalCount = 0
+            )
+        }
+
+        val today = LocalDate.now()
+        val yesterday = today.minusDays(1)
+        val zoneId = ZoneId.systemDefault()
+        val catLookup = store.categories.associateBy { it.id }
+
+        val filtered = store.transactions
+            .asSequence()
+            .filter { it.mode == nav.activeMode }
+            .filter { tx -> nav.historyCategoryFilterId == null || tx.categoryId == nav.historyCategoryFilterId }
             .sortedByDescending { it.timestampEpochMillis }
             .map { tx ->
-                val cat = categoryLookup[tx.categoryId]
+                val cat = catLookup[tx.categoryId]
+                val zoned = Instant.ofEpochMilli(tx.timestampEpochMillis).atZone(zoneId)
+                val date = zoned.toLocalDate()
+                val groupLabel = when (date) {
+                    today -> "Today"
+                    yesterday -> "Yesterday"
+                    else -> date.format(headerDateFormatter)
+                }
                 HistoryRowItem(
                     transaction = tx,
                     categoryName = cat?.name ?: "Unknown",
                     categoryIconKey = cat?.iconKey ?: "star",
-                    categoryColorArgb = cat?.colorArgb ?: 0xFF94A3B8L
+                    categoryColorArgb = cat?.colorArgb ?: 0xFF94A3B8L,
+                    formattedTime = zoned.toLocalTime().format(timeFormatter),
+                    dateGroupLabel = groupLabel
                 )
             }
+            .toList()
 
-        BudgetUiState(
-            isReady = ui.isReady,
-            hasCompletedOnboarding = store.hasCompletedOnboarding,
-            hasSeenTutorial = store.hasSeenTutorial,
-            monthlyBudgetCapCents = store.monthlyBudgetCapCents,
-            weekResetDayOfWeek = store.weekResetDayOfWeek,
-            allocatedMonthlyCents = allocatedMonthly,
-            dailySafeToSpendCents = dailySafe,
-            activeMode = ui.activeMode,
-            outerTimeframe = outerTf,
-            innerTimeframe = innerTf,
-            isCategoryListExpanded = ui.isCategoryListExpanded,
-            activeOverlay = ui.activeOverlay,
-            budgetCategories = budgetCats,
-            savingsCategories = savingsCats,
-            activeMetrics = activeMetrics,
-            allBudgetMetrics = budgetMetrics,
-            allSavingsMetrics = savingsMetrics,
-            outerRing = outerRing,
-            innerRing = innerRing,
-            selectedCategory = selectedCategory,
-            linkedSavingsForSelected = linkedSavings,
-            numpadCents = ui.numpadCents,
-            numpadIsAddition = ui.numpadIsAddition,
-            numpadNote = ui.numpadNote,
-            historyItems = modeTransactions,
-            historyCategoryFilterId = ui.historyCategoryFilterId,
-            snackbarNotice = ui.snackbarNotice
+        val groups = filtered
+            .groupBy { it.dateGroupLabel }
+            .map { (label, rows) -> HistoryDateGroup(label = label, items = rows) }
+
+        HistoryUiState(
+            activeMode = nav.activeMode,
+            categories = activeCats,
+            selectedFilterCategoryId = nav.historyCategoryFilterId,
+            groups = groups,
+            totalCount = filtered.size
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = BudgetUiState()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), HistoryUiState())
+
+    val settingsState: StateFlow<SettingsUiState> = combine(computedStore, navState) { store, nav ->
+        SettingsUiState(
+            activeMode = nav.activeMode,
+            monthlyBudgetCapCents = store.monthlyBudgetCapCents,
+            allocatedMonthlyCents = store.allocatedMonthlyCents,
+            weekResetDayOfWeek = store.weekResetDayOfWeek,
+            allBudgetMetrics = store.budgetMetrics,
+            allSavingsMetrics = store.savingsMetrics,
+            savingsCategories = store.savingsCategories
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), SettingsUiState())
 
     init {
         viewModelScope.launch {
             repository.initialize()
-            interaction.update { it.copy(isReady = true) }
+            navState.update { it.copy(isReady = true) }
         }
     }
 
@@ -214,10 +390,10 @@ class BudgetViewModel(
                 weekResetDayOfWeek = weekResetDayOfWeek,
                 categories = categories
             )
-            interaction.update {
+            numpadInput.value = NumpadInputState(cents = 0L, isAddition = false, note = "")
+            navState.update {
                 it.copy(
                     activeMode = AppMode.BUDGET,
-                    numpadIsAddition = false,
                     activeOverlay = ActiveOverlay.NONE,
                     isCategoryListExpanded = false
                 )
@@ -228,10 +404,10 @@ class BudgetViewModel(
     fun skipOnboardingWithSampleBudget() {
         viewModelScope.launch {
             repository.loadSampleStarterBudget()
-            interaction.update {
+            numpadInput.value = NumpadInputState(cents = 0L, isAddition = false, note = "")
+            navState.update {
                 it.copy(
                     activeMode = AppMode.BUDGET,
-                    numpadIsAddition = false,
                     activeOverlay = ActiveOverlay.NONE,
                     isCategoryListExpanded = false
                 )
@@ -248,7 +424,7 @@ class BudgetViewModel(
     fun replayTutorial() {
         viewModelScope.launch {
             repository.reopenTutorial()
-            interaction.update {
+            navState.update {
                 it.copy(
                     activeOverlay = ActiveOverlay.NONE,
                     isCategoryListExpanded = false
@@ -260,31 +436,20 @@ class BudgetViewModel(
     fun updateBudgetProfile(monthlyBudgetCapCents: Long, weekResetDayOfWeek: Int) {
         viewModelScope.launch {
             repository.updateBudgetProfile(monthlyBudgetCapCents, weekResetDayOfWeek)
-            interaction.update {
+            navState.update {
                 it.copy(snackbarNotice = SnackbarNotice(message = "Budget settings updated"))
             }
         }
     }
 
     fun toggleMode() {
-        interaction.update { current ->
-            val nextMode = if (current.activeMode == AppMode.BUDGET) AppMode.SAVINGS else AppMode.BUDGET
+        val nextMode = if (navState.value.activeMode == AppMode.BUDGET) AppMode.SAVINGS else AppMode.BUDGET
+        numpadInput.update { it.copy(isAddition = nextMode == AppMode.SAVINGS) }
+        navState.update { current ->
             current.copy(
                 activeMode = nextMode,
-                numpadIsAddition = (nextMode == AppMode.SAVINGS),
                 historyCategoryFilterId = null,
                 activeOverlay = if (current.activeOverlay == ActiveOverlay.HISTORY) ActiveOverlay.NONE else current.activeOverlay
-            )
-        }
-    }
-
-    fun setMode(mode: AppMode) {
-        interaction.update { current ->
-            if (current.activeMode == mode) return@update current
-            current.copy(
-                activeMode = mode,
-                numpadIsAddition = (mode == AppMode.SAVINGS),
-                historyCategoryFilterId = null
             )
         }
     }
@@ -298,21 +463,27 @@ class BudgetViewModel(
     }
 
     fun setCategoryListExpanded(expanded: Boolean) {
-        interaction.update { it.copy(isCategoryListExpanded = expanded) }
+        navState.update { current ->
+            if (current.isCategoryListExpanded == expanded) current else current.copy(isCategoryListExpanded = expanded)
+        }
     }
 
     fun selectCategory(categoryId: String) {
-        interaction.update { current ->
+        navState.update { current ->
             if (current.activeMode == AppMode.BUDGET) {
-                current.copy(selectedBudgetCategoryId = categoryId)
+                if (current.selectedBudgetCategoryId == categoryId) current
+                else current.copy(selectedBudgetCategoryId = categoryId)
             } else {
-                current.copy(selectedSavingsCategoryId = categoryId)
+                if (current.selectedSavingsCategoryId == categoryId) current
+                else current.copy(selectedSavingsCategoryId = categoryId)
             }
         }
     }
 
     fun openNumpad(categoryId: String? = null) {
-        interaction.update { current ->
+        val currentMode = navState.value.activeMode
+        numpadInput.update { it.copy(isAddition = currentMode == AppMode.SAVINGS) }
+        navState.update { current ->
             val updated = if (categoryId != null) {
                 if (current.activeMode == AppMode.BUDGET) {
                     current.copy(selectedBudgetCategoryId = categoryId)
@@ -322,15 +493,12 @@ class BudgetViewModel(
             } else {
                 current
             }
-            updated.copy(
-                activeOverlay = ActiveOverlay.NUMPAD,
-                numpadIsAddition = (updated.activeMode == AppMode.SAVINGS)
-            )
+            updated.copy(activeOverlay = ActiveOverlay.NUMPAD)
         }
     }
 
     fun openHistory() {
-        interaction.update {
+        navState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.HISTORY,
                 historyCategoryFilterId = null
@@ -339,50 +507,57 @@ class BudgetViewModel(
     }
 
     fun openSettings() {
-        interaction.update { it.copy(activeOverlay = ActiveOverlay.SETTINGS) }
+        navState.update { it.copy(activeOverlay = ActiveOverlay.SETTINGS) }
     }
 
     fun closeOverlay() {
-        interaction.update { it.copy(activeOverlay = ActiveOverlay.NONE) }
+        navState.update { it.copy(activeOverlay = ActiveOverlay.NONE) }
     }
 
     fun setHistoryCategoryFilter(categoryId: String?) {
-        interaction.update { it.copy(historyCategoryFilterId = categoryId) }
+        navState.update { it.copy(historyCategoryFilterId = categoryId) }
     }
 
     fun onNumpadDigit(digit: Int) {
-        interaction.update { current ->
-            current.copy(numpadCents = BudgetMath.appendAtmDigit(current.numpadCents, digit))
+        numpadInput.update { current ->
+            val next = BudgetMath.appendAtmDigit(current.cents, digit)
+            if (next == current.cents) current else current.copy(cents = next)
         }
     }
 
     fun onNumpadBackspace() {
-        interaction.update { current ->
-            current.copy(numpadCents = BudgetMath.backspaceAtmDigit(current.numpadCents))
+        numpadInput.update { current ->
+            val next = BudgetMath.backspaceAtmDigit(current.cents)
+            if (next == current.cents) current else current.copy(cents = next)
         }
     }
 
     fun onNumpadClear() {
-        interaction.update { it.copy(numpadCents = 0L) }
+        numpadInput.update { current ->
+            if (current.cents == 0L) current else current.copy(cents = 0L)
+        }
     }
 
     fun onNumpadToggleSign() {
-        interaction.update { it.copy(numpadIsAddition = !it.numpadIsAddition) }
+        numpadInput.update { it.copy(isAddition = !it.isAddition) }
     }
 
     fun onNumpadNoteChanged(note: String) {
-        interaction.update { it.copy(numpadNote = note.take(120)) }
+        val trimmed = note.take(120)
+        numpadInput.update { current ->
+            if (current.note == trimmed) current else current.copy(note = trimmed)
+        }
     }
 
     fun onNumpadEnter(closeOverlayAfter: Boolean) {
-        val snapshot = uiState.value
-        val category = snapshot.selectedCategory ?: return
-        val amount = snapshot.numpadCents
+        val numpad = numpadState.value
+        val category = numpad.selectedCategory ?: return
+        val amount = numpad.amountCents
         if (amount <= 0L) return
 
-        val mode = snapshot.activeMode
-        val isAddition = snapshot.numpadIsAddition
-        val note = snapshot.numpadNote
+        val mode = numpad.activeMode
+        val isAddition = numpad.isAddition
+        val note = numpad.note
 
         viewModelScope.launch {
             val result = repository.recordEntry(
@@ -407,11 +582,13 @@ class BudgetViewModel(
                         "Withdrew -$formatted from ${category.name}"
                 }
 
-                interaction.update { current ->
+                numpadInput.value = NumpadInputState(
+                    cents = 0L,
+                    isAddition = (navState.value.activeMode == AppMode.SAVINGS),
+                    note = ""
+                )
+                navState.update { current ->
                     current.copy(
-                        numpadCents = 0L,
-                        numpadNote = "",
-                        numpadIsAddition = (current.activeMode == AppMode.SAVINGS),
                         activeOverlay = if (closeOverlayAfter && current.activeOverlay == ActiveOverlay.NUMPAD) {
                             ActiveOverlay.NONE
                         } else {
@@ -434,7 +611,7 @@ class BudgetViewModel(
                 } else {
                     "Entry deleted"
                 }
-                interaction.update {
+                navState.update {
                     it.copy(snackbarNotice = SnackbarNotice(message = msg, canUndoDelete = true))
                 }
             }
@@ -447,20 +624,20 @@ class BudgetViewModel(
         lastDeletedTransactions = emptyList()
         viewModelScope.launch {
             repository.restoreTransactions(toRestore)
-            interaction.update {
+            navState.update {
                 it.copy(snackbarNotice = SnackbarNotice(message = "Restored", canUndoDelete = false))
             }
         }
     }
 
     fun dismissSnackbar() {
-        interaction.update { it.copy(snackbarNotice = null) }
+        navState.update { it.copy(snackbarNotice = null) }
     }
 
     fun saveCategory(category: BudgetCategory) {
         viewModelScope.launch {
             repository.upsertCategory(category)
-            interaction.update {
+            navState.update {
                 it.copy(snackbarNotice = SnackbarNotice(message = "Saved ${category.name}"))
             }
         }
@@ -469,7 +646,7 @@ class BudgetViewModel(
     fun deleteCategory(categoryId: String) {
         viewModelScope.launch {
             repository.deleteCategory(categoryId)
-            interaction.update {
+            navState.update {
                 it.copy(snackbarNotice = SnackbarNotice(message = "Category removed"))
             }
         }

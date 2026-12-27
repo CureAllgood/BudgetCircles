@@ -36,10 +36,13 @@ A visual, gesture-driven budgeting and savings Android app built with **Kotlin, 
 # Run JVM unit tests
 ./gradlew testDebugUnitTest
 
-# Build installable debug APK
-./gradlew assembleDebug
-# Output: app/build/outputs/apk/debug/app-debug.apk
+# Build R8-optimized release APK (recommended for 120Hz performance & smallest size)
+./gradlew assembleRelease
+# Output: app/build/outputs/apk/release/app-release.apk
 
 # Install to a connected Android device via ADB
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
+
+# Or build debug APK for development
+./gradlew assembleDebug
 ```

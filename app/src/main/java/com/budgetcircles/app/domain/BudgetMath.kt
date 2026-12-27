@@ -1,24 +1,25 @@
 package com.budgetcircles.app.domain
 
+import androidx.compose.runtime.Immutable
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.SavingsGoalMode
 import com.budgetcircles.app.model.Timeframe
-import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 
+@Immutable
 data class CategoryMetrics(
     val category: BudgetCategory,
     val weekTargetCents: Long,
@@ -36,7 +37,11 @@ data class CategoryMetrics(
     /** For SAVINGS mode: cumulative net amount saved across all time. */
     val totalSavedAllTimeCents: Long,
     /** For SAVINGS TARGET_DATE mode: remaining days until target date (can be <= 0). */
-    val daysUntilTarget: Long? = null
+    val daysUntilTarget: Long? = null,
+    /** Pre-formatted target date string so rows never allocate DateTimeFormatter work during composition. */
+    val formattedTargetDate: String? = null,
+    /** Pre-resolved linked Savings category name for Budget categories. */
+    val linkedSavingsName: String? = null
 ) {
     fun targetFor(timeframe: Timeframe): Long = when (timeframe) {
         Timeframe.WEEK -> weekTargetCents
@@ -69,6 +74,7 @@ data class CategoryMetrics(
     }
 }
 
+@Immutable
 data class RingSegment(
     val categoryId: String,
     val categoryName: String,
@@ -77,6 +83,7 @@ data class RingSegment(
     val amountCents: Long
 )
 
+@Immutable
 data class RingSummary(
     val timeframe: Timeframe,
     val mode: AppMode,
@@ -85,8 +92,10 @@ data class RingSummary(
     val totalCurrentCents: Long,
     val segments: List<RingSegment>
 ) {
-    val totalSweepFraction: Float
-        get() = segments.sumOf { it.sweepFraction.toDouble() }.toFloat().coerceIn(0f, 1f)
+    val totalSweepFraction: Float = segments
+        .sumOf { it.sweepFraction.toDouble() }
+        .toFloat()
+        .coerceIn(0f, 1f)
 }
 
 object BudgetMath {
@@ -94,6 +103,7 @@ object BudgetMath {
     private const val WEEKS_PER_YEAR = 52.0
     private const val MONTHS_PER_YEAR = 12.0
     private const val AVG_DAYS_PER_MONTH = 30.4375
+    private val targetDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
 
     fun monthlyFromWeekly(weeklyCents: Long): Long {
         if (weeklyCents <= 0L) return 0L
@@ -153,6 +163,14 @@ object BudgetMath {
         val weekStartMillis = weekStart.atStartOfDay(zoneId).toInstant().toEpochMilli()
         val monthStartMillis = monthStart.atStartOfDay(zoneId).toInstant().toEpochMilli()
 
+        val savingsNamesById = if (mode == AppMode.BUDGET) {
+            categories
+                .filter { it.mode == AppMode.SAVINGS }
+                .associate { it.id to it.name }
+        } else {
+            emptyMap()
+        }
+
         val modeCategories = categories
             .filter { it.mode == mode }
             .sortedBy { it.sortOrder }
@@ -164,12 +182,17 @@ object BudgetMath {
         return modeCategories.map { cat ->
             val catTxs = txByCategory[cat.id].orEmpty()
             if (mode == AppMode.BUDGET) {
-                val weekNetSpent = catTxs
-                    .filter { it.timestampEpochMillis >= weekStartMillis }
-                    .sumOf { if (it.isAddition) -it.amountCents else it.amountCents }
-                val monthNetSpent = catTxs
-                    .filter { it.timestampEpochMillis >= monthStartMillis }
-                    .sumOf { if (it.isAddition) -it.amountCents else it.amountCents }
+                var weekNetSpent = 0L
+                var monthNetSpent = 0L
+                for (tx in catTxs) {
+                    val delta = if (tx.isAddition) -tx.amountCents else tx.amountCents
+                    if (tx.timestampEpochMillis >= monthStartMillis) {
+                        monthNetSpent += delta
+                    }
+                    if (tx.timestampEpochMillis >= weekStartMillis) {
+                        weekNetSpent += delta
+                    }
+                }
 
                 CategoryMetrics(
                     category = cat,
@@ -178,18 +201,24 @@ object BudgetMath {
                     weekValueCents = cat.weeklyAmountCents - weekNetSpent,
                     monthValueCents = cat.monthlyAmountCents - monthNetSpent,
                     totalSavedAllTimeCents = 0L,
-                    daysUntilTarget = null
+                    daysUntilTarget = null,
+                    formattedTargetDate = null,
+                    linkedSavingsName = cat.linkedSavingsCategoryId?.let { savingsNamesById[it] }
                 )
             } else {
-                val totalSavedAllTime = catTxs.sumOf {
-                    if (it.isAddition) it.amountCents else -it.amountCents
+                var totalSavedAllTime = 0L
+                var savedThisWeek = 0L
+                var savedThisMonth = 0L
+                for (tx in catTxs) {
+                    val delta = if (tx.isAddition) tx.amountCents else -tx.amountCents
+                    totalSavedAllTime += delta
+                    if (tx.timestampEpochMillis >= monthStartMillis) {
+                        savedThisMonth += delta
+                    }
+                    if (tx.timestampEpochMillis >= weekStartMillis) {
+                        savedThisWeek += delta
+                    }
                 }
-                val savedThisWeek = catTxs
-                    .filter { it.timestampEpochMillis >= weekStartMillis }
-                    .sumOf { if (it.isAddition) it.amountCents else -it.amountCents }
-                val savedThisMonth = catTxs
-                    .filter { it.timestampEpochMillis >= monthStartMillis }
-                    .sumOf { if (it.isAddition) it.amountCents else -it.amountCents }
 
                 val (weekTarget, monthTarget, daysLeft) = computeSavingsPeriodTargets(
                     category = cat,
@@ -201,6 +230,12 @@ object BudgetMath {
                     monthStart = monthStart
                 )
 
+                val formattedDate = if (cat.savingsGoalMode == SavingsGoalMode.TARGET_DATE && cat.targetDateEpochDay != null) {
+                    LocalDate.ofEpochDay(cat.targetDateEpochDay).format(targetDateFormatter)
+                } else {
+                    null
+                }
+
                 CategoryMetrics(
                     category = cat,
                     weekTargetCents = weekTarget,
@@ -208,18 +243,14 @@ object BudgetMath {
                     weekValueCents = savedThisWeek,
                     monthValueCents = savedThisMonth,
                     totalSavedAllTimeCents = totalSavedAllTime,
-                    daysUntilTarget = daysLeft
+                    daysUntilTarget = daysLeft,
+                    formattedTargetDate = formattedDate,
+                    linkedSavingsName = null
                 )
             }
         }
     }
 
-    /**
-     * Calculates effective weekly and monthly savings targets.
-     * For TARGET_DATE goals, anchors the needed pace to the start of the current week/month
-     * so the circle target stays stable as the user contributes during that period, while
-     * automatically recalculating at each week / 1st-of-month reset.
-     */
     fun computeSavingsPeriodTargets(
         category: BudgetCategory,
         totalSavedAllTimeCents: Long,
@@ -255,9 +286,6 @@ object BudgetMath {
         return Triple(weekTarget, monthTarget, daysUntilTarget)
     }
 
-    /**
-     * Preview helper for Category Editor & Onboarding when choosing a target amount + target date.
-     */
     fun previewTargetDatePace(
         targetTotalCents: Long,
         alreadySavedCents: Long,
@@ -274,10 +302,6 @@ object BudgetMath {
         return weekly to monthly
     }
 
-    /**
-     * Total monthly allocation across all Budget categories plus unlinked Savings goals
-     * (linked Savings goals are already counted inside their linked Budget category).
-     */
     fun totalAllocatedMonthlyCents(
         budgetMetrics: List<CategoryMetrics>,
         savingsMetrics: List<CategoryMetrics>
@@ -297,8 +321,12 @@ object BudgetMath {
         timeframe: Timeframe,
         mode: AppMode
     ): RingSummary {
-        val totalTarget = metrics.sumOf { it.targetFor(timeframe).coerceAtLeast(0L) }
-        val totalCurrent = metrics.sumOf { it.valueFor(timeframe) }
+        var totalTarget = 0L
+        var totalCurrent = 0L
+        for (m in metrics) {
+            totalTarget += m.targetFor(timeframe).coerceAtLeast(0L)
+            totalCurrent += m.valueFor(timeframe)
+        }
 
         if (totalTarget <= 0L) {
             return RingSummary(
@@ -310,23 +338,24 @@ object BudgetMath {
             )
         }
 
-        val rawAmounts: List<Pair<CategoryMetrics, Long>> = if (mode == AppMode.BUDGET) {
-            metrics.map { m ->
-                m to m.valueFor(timeframe).coerceAtLeast(0L)
-            }
-        } else {
-            metrics.map { m ->
+        val rawAmounts = ArrayList<Pair<CategoryMetrics, Long>>(metrics.size)
+        var sumRaw = 0L
+        for (m in metrics) {
+            val amount = if (mode == AppMode.BUDGET) {
+                m.valueFor(timeframe).coerceAtLeast(0L)
+            } else {
                 val target = m.targetFor(timeframe).coerceAtLeast(0L)
                 val saved = m.valueFor(timeframe).coerceAtLeast(0L)
-                m to min(saved, target)
+                min(saved, target)
+            }
+            if (amount > 0L) {
+                rawAmounts.add(m to amount)
+                sumRaw += amount
             }
         }
 
-        val sumRaw = rawAmounts.sumOf { it.second }
         val denominator = max(totalTarget, sumRaw).toFloat()
-
-        val segments = rawAmounts.mapNotNull { (m, amount) ->
-            if (amount <= 0L) return@mapNotNull null
+        val segments = rawAmounts.map { (m, amount) ->
             RingSegment(
                 categoryId = m.category.id,
                 categoryName = m.category.name,
@@ -345,38 +374,61 @@ object BudgetMath {
         )
     }
 
+    /**
+     * Zero-ICU fast currency formatter (avoids NumberFormat.getCurrencyInstance overhead on UI thread).
+     */
     fun formatCents(cents: Long, showPlusSign: Boolean = false): String {
         val negative = cents < 0L
-        val absCents = abs(cents)
-        val dollars = absCents / 100.0
-        val formatter = NumberFormat.getCurrencyInstance(Locale.US)
-        val formatted = formatter.format(dollars)
-        return when {
-            negative -> "-$formatted"
-            showPlusSign && cents > 0L -> "+$formatted"
-            else -> formatted
+        val absCents = if (cents == Long.MIN_VALUE) Long.MAX_VALUE else abs(cents)
+        val dollars = absCents / 100L
+        val remCents = (absCents % 100L).toInt()
+        val sb = StringBuilder(16)
+        if (negative) {
+            sb.append('-')
+        } else if (showPlusSign && cents > 0L) {
+            sb.append('+')
         }
+        sb.append('$')
+        appendWithCommas(sb, dollars)
+        sb.append('.')
+        if (remCents < 10) sb.append('0')
+        sb.append(remCents)
+        return sb.toString()
     }
 
     fun formatWholeOrExactCents(cents: Long): String {
         val negative = cents < 0L
-        val absCents = abs(cents)
-        val formatter = NumberFormat.getCurrencyInstance(Locale.US).apply {
-            if (absCents % 100L == 0L) {
-                maximumFractionDigits = 0
-                minimumFractionDigits = 0
-            } else {
-                maximumFractionDigits = 2
-                minimumFractionDigits = 2
-            }
+        val absCents = if (cents == Long.MIN_VALUE) Long.MAX_VALUE else abs(cents)
+        val dollars = absCents / 100L
+        val remCents = (absCents % 100L).toInt()
+        val sb = StringBuilder(16)
+        if (negative) sb.append('-')
+        sb.append('$')
+        appendWithCommas(sb, dollars)
+        if (remCents != 0) {
+            sb.append('.')
+            if (remCents < 10) sb.append('0')
+            sb.append(remCents)
         }
-        val formatted = formatter.format(absCents / 100.0)
-        return if (negative) "-$formatted" else formatted
+        return sb.toString()
     }
 
-    /**
-     * ATM-style auto-cents digit append (capped at $999,999.99 to avoid overflow).
-     */
+    private fun appendWithCommas(sb: StringBuilder, value: Long) {
+        val raw = value.toString()
+        val len = raw.length
+        val firstGroup = len % 3
+        var i = 0
+        if (firstGroup > 0) {
+            sb.append(raw, 0, firstGroup)
+            i = firstGroup
+        }
+        while (i < len) {
+            if (i > 0) sb.append(',')
+            sb.append(raw, i, i + 3)
+            i += 3
+        }
+    }
+
     fun appendAtmDigit(currentCents: Long, digit: Int): Long {
         if (digit !in 0..9) return currentCents
         val next = currentCents * 10L + digit

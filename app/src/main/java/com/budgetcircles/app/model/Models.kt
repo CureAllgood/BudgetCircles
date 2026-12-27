@@ -1,5 +1,6 @@
 package com.budgetcircles.app.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -26,6 +27,7 @@ enum class SavingsGoalMode {
     RECURRING
 }
 
+@Immutable
 @Serializable
 data class BudgetCategory(
     val id: String,
@@ -43,6 +45,7 @@ data class BudgetCategory(
     val sortOrder: Int = 0
 )
 
+@Immutable
 @Serializable
 data class CircleTransaction(
     val id: String,
@@ -56,6 +59,7 @@ data class CircleTransaction(
     val isAutoLinkedTransfer: Boolean = false
 )
 
+@Immutable
 @Serializable
 data class BudgetCirclesStoreData(
     val categories: List<BudgetCategory> = emptyList(),
