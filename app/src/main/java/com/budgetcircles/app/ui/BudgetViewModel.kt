@@ -41,6 +41,12 @@ data class SnackbarNotice(
 
 data class BudgetUiState(
     val isReady: Boolean = false,
+    val hasCompletedOnboarding: Boolean = false,
+    val hasSeenTutorial: Boolean = false,
+    val monthlyBudgetCapCents: Long = 0L,
+    val weekResetDayOfWeek: Int = 1,
+    val allocatedMonthlyCents: Long = 0L,
+    val dailySafeToSpendCents: Long = 0L,
     val activeMode: AppMode = AppMode.BUDGET,
     val outerTimeframe: Timeframe = Timeframe.WEEK,
     val innerTimeframe: Timeframe = Timeframe.MONTH,
@@ -95,8 +101,18 @@ class BudgetViewModel(
             .filter { it.mode == AppMode.SAVINGS }
             .sortedBy { it.sortOrder }
 
-        val budgetMetrics = BudgetMath.computeMetrics(store.categories, store.transactions, AppMode.BUDGET)
-        val savingsMetrics = BudgetMath.computeMetrics(store.categories, store.transactions, AppMode.SAVINGS)
+        val budgetMetrics = BudgetMath.computeMetrics(
+            categories = store.categories,
+            transactions = store.transactions,
+            mode = AppMode.BUDGET,
+            weekResetDayOfWeek = store.weekResetDayOfWeek
+        )
+        val savingsMetrics = BudgetMath.computeMetrics(
+            categories = store.categories,
+            transactions = store.transactions,
+            mode = AppMode.SAVINGS,
+            weekResetDayOfWeek = store.weekResetDayOfWeek
+        )
         val activeMetrics = if (ui.activeMode == AppMode.BUDGET) budgetMetrics else savingsMetrics
 
         val outerTf = store.outerTimeframe
@@ -104,6 +120,17 @@ class BudgetViewModel(
 
         val outerRing = BudgetMath.buildRingSummary(activeMetrics, outerTf, ui.activeMode)
         val innerRing = BudgetMath.buildRingSummary(activeMetrics, innerTf, ui.activeMode)
+
+        val allocatedMonthly = BudgetMath.totalAllocatedMonthlyCents(budgetMetrics, savingsMetrics)
+        val dailySafe = if (ui.activeMode == AppMode.BUDGET) {
+            BudgetMath.dailySafeToSpendCents(
+                remainingCents = outerRing.totalCurrentCents,
+                timeframe = outerTf,
+                weekResetDayOfWeek = store.weekResetDayOfWeek
+            )
+        } else {
+            0L
+        }
 
         val activeCats = if (ui.activeMode == AppMode.BUDGET) budgetCats else savingsCats
         val desiredCatId = if (ui.activeMode == AppMode.BUDGET) {
@@ -136,6 +163,12 @@ class BudgetViewModel(
 
         BudgetUiState(
             isReady = ui.isReady,
+            hasCompletedOnboarding = store.hasCompletedOnboarding,
+            hasSeenTutorial = store.hasSeenTutorial,
+            monthlyBudgetCapCents = store.monthlyBudgetCapCents,
+            weekResetDayOfWeek = store.weekResetDayOfWeek,
+            allocatedMonthlyCents = allocatedMonthly,
+            dailySafeToSpendCents = dailySafe,
             activeMode = ui.activeMode,
             outerTimeframe = outerTf,
             innerTimeframe = innerTf,
@@ -170,10 +203,69 @@ class BudgetViewModel(
         }
     }
 
-    /**
-     * Swipe left always toggles between Budget mode and Savings mode.
-     * Resets the numpad +/- default: subtract (-) for Budget, add (+) for Savings.
-     */
+    fun completeOnboarding(
+        monthlyBudgetCapCents: Long,
+        weekResetDayOfWeek: Int,
+        categories: List<BudgetCategory>
+    ) {
+        viewModelScope.launch {
+            repository.completeOnboarding(
+                monthlyBudgetCapCents = monthlyBudgetCapCents,
+                weekResetDayOfWeek = weekResetDayOfWeek,
+                categories = categories
+            )
+            interaction.update {
+                it.copy(
+                    activeMode = AppMode.BUDGET,
+                    numpadIsAddition = false,
+                    activeOverlay = ActiveOverlay.NONE,
+                    isCategoryListExpanded = false
+                )
+            }
+        }
+    }
+
+    fun skipOnboardingWithSampleBudget() {
+        viewModelScope.launch {
+            repository.loadSampleStarterBudget()
+            interaction.update {
+                it.copy(
+                    activeMode = AppMode.BUDGET,
+                    numpadIsAddition = false,
+                    activeOverlay = ActiveOverlay.NONE,
+                    isCategoryListExpanded = false
+                )
+            }
+        }
+    }
+
+    fun completeTutorial() {
+        viewModelScope.launch {
+            repository.markTutorialCompleted()
+        }
+    }
+
+    fun replayTutorial() {
+        viewModelScope.launch {
+            repository.reopenTutorial()
+            interaction.update {
+                it.copy(
+                    activeOverlay = ActiveOverlay.NONE,
+                    isCategoryListExpanded = false
+                )
+            }
+        }
+    }
+
+    fun updateBudgetProfile(monthlyBudgetCapCents: Long, weekResetDayOfWeek: Int) {
+        viewModelScope.launch {
+            repository.updateBudgetProfile(monthlyBudgetCapCents, weekResetDayOfWeek)
+            interaction.update {
+                it.copy(snackbarNotice = SnackbarNotice(message = "Budget settings updated"))
+            }
+        }
+    }
+
     fun toggleMode() {
         interaction.update { current ->
             val nextMode = if (current.activeMode == AppMode.BUDGET) AppMode.SAVINGS else AppMode.BUDGET
@@ -197,9 +289,6 @@ class BudgetViewModel(
         }
     }
 
-    /**
-     * Tapping the concentric circles themselves swaps outer (week) and inner (month).
-     */
     fun swapOuterAndInnerCircles() {
         val currentOuter = repository.state.value.outerTimeframe
         val nextOuter = if (currentOuter == Timeframe.WEEK) Timeframe.MONTH else Timeframe.WEEK
@@ -210,10 +299,6 @@ class BudgetViewModel(
 
     fun setCategoryListExpanded(expanded: Boolean) {
         interaction.update { it.copy(isCategoryListExpanded = expanded) }
-    }
-
-    fun toggleCategoryListExpanded() {
-        interaction.update { it.copy(isCategoryListExpanded = !it.isCategoryListExpanded) }
     }
 
     fun selectCategory(categoryId: String) {

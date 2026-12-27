@@ -105,20 +105,50 @@ object BudgetMath {
         return ((monthlyCents * MONTHS_PER_YEAR) / WEEKS_PER_YEAR).roundToLong()
     }
 
-    fun weekStartDate(today: LocalDate): LocalDate =
-        today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    fun weekStartDate(today: LocalDate, weekResetDayOfWeek: Int = 1): LocalDate {
+        val resetDay = DayOfWeek.of(weekResetDayOfWeek.coerceIn(1, 7))
+        return today.with(TemporalAdjusters.previousOrSame(resetDay))
+    }
 
     fun monthStartDate(today: LocalDate): LocalDate =
         today.withDayOfMonth(1)
+
+    /** Inclusive days remaining in the current week (1..7). */
+    fun daysRemainingInWeek(today: LocalDate, weekResetDayOfWeek: Int = 1): Long {
+        val nextWeekStart = weekStartDate(today, weekResetDayOfWeek).plusDays(7)
+        return max(1L, ChronoUnit.DAYS.between(today, nextWeekStart))
+    }
+
+    /** Inclusive days remaining in the current month (1..31). */
+    fun daysRemainingInMonth(today: LocalDate): Long {
+        val nextMonthStart = today.withDayOfMonth(1).plusMonths(1)
+        return max(1L, ChronoUnit.DAYS.between(today, nextMonthStart))
+    }
+
+    /** Daily safe-to-spend pace for the active budget timeframe. */
+    fun dailySafeToSpendCents(
+        remainingCents: Long,
+        timeframe: Timeframe,
+        today: LocalDate = LocalDate.now(),
+        weekResetDayOfWeek: Int = 1
+    ): Long {
+        if (remainingCents <= 0L) return 0L
+        val daysLeft = when (timeframe) {
+            Timeframe.WEEK -> daysRemainingInWeek(today, weekResetDayOfWeek)
+            Timeframe.MONTH -> daysRemainingInMonth(today)
+        }
+        return remainingCents / daysLeft
+    }
 
     fun computeMetrics(
         categories: List<BudgetCategory>,
         transactions: List<CircleTransaction>,
         mode: AppMode,
         today: LocalDate = LocalDate.now(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        weekResetDayOfWeek: Int = 1
     ): List<CategoryMetrics> {
-        val weekStart = weekStartDate(today)
+        val weekStart = weekStartDate(today, weekResetDayOfWeek)
         val monthStart = monthStartDate(today)
         val weekStartMillis = weekStart.atStartOfDay(zoneId).toInstant().toEpochMilli()
         val monthStartMillis = monthStart.atStartOfDay(zoneId).toInstant().toEpochMilli()
@@ -188,7 +218,7 @@ object BudgetMath {
      * Calculates effective weekly and monthly savings targets.
      * For TARGET_DATE goals, anchors the needed pace to the start of the current week/month
      * so the circle target stays stable as the user contributes during that period, while
-     * automatically recalculating at each Monday / 1st-of-month reset.
+     * automatically recalculating at each week / 1st-of-month reset.
      */
     fun computeSavingsPeriodTargets(
         category: BudgetCategory,
@@ -226,7 +256,7 @@ object BudgetMath {
     }
 
     /**
-     * Preview helper for Category Editor when choosing a target amount + target date.
+     * Preview helper for Category Editor & Onboarding when choosing a target amount + target date.
      */
     fun previewTargetDatePace(
         targetTotalCents: Long,
@@ -242,6 +272,24 @@ object BudgetMath {
         val weekly = min(remaining, ceil(remaining / weeks).toLong())
         val monthly = min(remaining, ceil(remaining / months).toLong())
         return weekly to monthly
+    }
+
+    /**
+     * Total monthly allocation across all Budget categories plus unlinked Savings goals
+     * (linked Savings goals are already counted inside their linked Budget category).
+     */
+    fun totalAllocatedMonthlyCents(
+        budgetMetrics: List<CategoryMetrics>,
+        savingsMetrics: List<CategoryMetrics>
+    ): Long {
+        val budgetSum = budgetMetrics.sumOf { it.monthTargetCents.coerceAtLeast(0L) }
+        val linkedSavingsIds = budgetMetrics
+            .mapNotNull { it.category.linkedSavingsCategoryId }
+            .toSet()
+        val standaloneSavingsSum = savingsMetrics
+            .filterNot { it.category.id in linkedSavingsIds }
+            .sumOf { it.monthTargetCents.coerceAtLeast(0L) }
+        return budgetSum + standaloneSavingsSum
     }
 
     fun buildRingSummary(
@@ -275,7 +323,6 @@ object BudgetMath {
         }
 
         val sumRaw = rawAmounts.sumOf { it.second }
-        // Keep full circle <= 1.0 even if user added bonus funds to a budget category
         val denominator = max(totalTarget, sumRaw).toFloat()
 
         val segments = rawAmounts.mapNotNull { (m, amount) ->

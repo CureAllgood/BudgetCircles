@@ -174,4 +174,49 @@ class BudgetMathTest {
         assertEquals(0.25f, ring.segments[0].sweepFraction, 0.001f)
         assertEquals(0.50f, ring.segments[1].sweepFraction, 0.001f)
     }
+
+    @Test
+    fun sundayResetDayAndDailySafeToSpend_computeCorrectly() {
+        // Wednesday Jan 7, 2026:
+        // Monday start -> Mon Jan 5, next Mon Jan 12 -> 5 days remaining (Wed..Sun)
+        // Sunday start -> Sun Jan 4, next Sun Jan 11 -> 4 days remaining (Wed..Sat)
+        val wed = LocalDate.of(2026, 1, 7)
+        assertEquals(LocalDate.of(2026, 1, 5), BudgetMath.weekStartDate(wed, weekResetDayOfWeek = 1))
+        assertEquals(LocalDate.of(2026, 1, 4), BudgetMath.weekStartDate(wed, weekResetDayOfWeek = 7))
+        assertEquals(5L, BudgetMath.daysRemainingInWeek(wed, weekResetDayOfWeek = 1))
+        assertEquals(4L, BudgetMath.daysRemainingInWeek(wed, weekResetDayOfWeek = 7))
+
+        assertEquals(40_00L, BudgetMath.dailySafeToSpendCents(200_00L, Timeframe.WEEK, wed, weekResetDayOfWeek = 1))
+        assertEquals(50_00L, BudgetMath.dailySafeToSpendCents(200_00L, Timeframe.WEEK, wed, weekResetDayOfWeek = 7))
+    }
+
+    @Test
+    fun totalAllocatedMonthly_doesNotDoubleCountLinkedSavings() {
+        val savLinked = BudgetCategory(
+            id = "sav1", name = "Vacation", iconKey = "travel", colorArgb = 0xFF2DD4BFL,
+            mode = AppMode.SAVINGS, savingsGoalMode = SavingsGoalMode.RECURRING,
+            weeklyAmountCents = 50_00L, monthlyAmountCents = 200_00L
+        )
+        val savStandalone = BudgetCategory(
+            id = "sav2", name = "Emergency", iconKey = "savings", colorArgb = 0xFF4ADE80L,
+            mode = AppMode.SAVINGS, savingsGoalMode = SavingsGoalMode.RECURRING,
+            weeklyAmountCents = 75_00L, monthlyAmountCents = 300_00L
+        )
+        val budLinked = BudgetCategory(
+            id = "bud1", name = "Vacation", iconKey = "travel", colorArgb = 0xFF2DD4BFL,
+            mode = AppMode.BUDGET, weeklyAmountCents = 50_00L, monthlyAmountCents = 200_00L,
+            linkedSavingsCategoryId = "sav1"
+        )
+        val budOther = BudgetCategory(
+            id = "bud2", name = "Groceries", iconKey = "groceries", colorArgb = 0xFF34D399L,
+            mode = AppMode.BUDGET, weeklyAmountCents = 150_00L, monthlyAmountCents = 600_00L
+        )
+        val all = listOf(budLinked, budOther, savLinked, savStandalone)
+        val today = LocalDate.of(2026, 5, 6)
+        val bMetrics = BudgetMath.computeMetrics(all, emptyList(), AppMode.BUDGET, today, utc)
+        val sMetrics = BudgetMath.computeMetrics(all, emptyList(), AppMode.SAVINGS, today, utc)
+
+        // 200 (budLinked) + 600 (budOther) + 300 (savStandalone) = 1100 (savLinked not double counted)
+        assertEquals(1100_00L, BudgetMath.totalAllocatedMonthlyCents(bMetrics, sMetrics))
+    }
 }

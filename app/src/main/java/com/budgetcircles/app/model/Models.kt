@@ -60,7 +60,12 @@ data class CircleTransaction(
 data class BudgetCirclesStoreData(
     val categories: List<BudgetCategory> = emptyList(),
     val transactions: List<CircleTransaction> = emptyList(),
-    val outerTimeframe: Timeframe = Timeframe.WEEK
+    val outerTimeframe: Timeframe = Timeframe.WEEK,
+    val monthlyBudgetCapCents: Long = 0L,
+    /** ISO day-of-week: 1 = Monday, 7 = Sunday. */
+    val weekResetDayOfWeek: Int = 1,
+    val hasCompletedOnboarding: Boolean = false,
+    val hasSeenTutorial: Boolean = false
 )
 
 object CategoryColorPalette {

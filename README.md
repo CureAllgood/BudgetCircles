@@ -4,6 +4,9 @@ A visual, gesture-driven budgeting and savings Android app built with **Kotlin, 
 
 ## Key Features
 
+- **First-Launch Budget Builder Onboarding & Gesture Tutorial**:
+  - Guided 4-step setup: set your **Monthly Budget** (plus optional Fixed Bills & Monday/Sunday weekly reset day), build your **first Budget Category**, build your **first Savings Goal** (Target Date or Recurring, with optional Budget → Savings link), and review / optionally quick-add common essentials.
+  - Interactive 4-step **Gesture Guide** overlay launches right over your new circles on first run (and is replayable anytime via the `?` icon in Settings), keeping the main screen clean and full-bleed with no permanent hint bar at the bottom.
 - **Concentric Multi-Colored Circles**:
   - **Outer Circle**: Active timeframe (defaults to **Week** left in Budget mode, or **Week** saved toward goal in Savings mode).
   - **Inner Circle**: Secondary timeframe (**Month**).

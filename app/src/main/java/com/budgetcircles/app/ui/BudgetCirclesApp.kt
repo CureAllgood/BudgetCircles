@@ -2,6 +2,7 @@ package com.budgetcircles.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -46,6 +47,8 @@ import com.budgetcircles.app.ui.components.CategorySettingsScreen
 import com.budgetcircles.app.ui.components.CirclesDashboardPane
 import com.budgetcircles.app.ui.components.HistoryScreen
 import com.budgetcircles.app.ui.components.NumpadPanel
+import com.budgetcircles.app.ui.components.OnboardingFlow
+import com.budgetcircles.app.ui.components.TutorialOverlay
 import com.budgetcircles.app.ui.theme.BudgetPalette
 
 data class FoldLayoutMetrics(
@@ -103,9 +106,12 @@ fun BudgetCirclesApp(
         label = "bgBottom"
     )
 
+    val showTutorial = state.isReady && state.hasCompletedOnboarding && !state.hasSeenTutorial
+
     // System back button behavior
-    BackHandler(enabled = state.activeOverlay != ActiveOverlay.NONE || state.isCategoryListExpanded) {
+    BackHandler(enabled = showTutorial || state.activeOverlay != ActiveOverlay.NONE || state.isCategoryListExpanded) {
         when {
+            showTutorial -> viewModel.completeTutorial()
             state.activeOverlay != ActiveOverlay.NONE -> viewModel.closeOverlay()
             state.isCategoryListExpanded -> viewModel.setCategoryListExpanded(false)
         }
@@ -146,29 +152,43 @@ fun BudgetCirclesApp(
                 .imePadding()
                 .padding(innerPadding)
         ) {
-            if (foldMetrics.isDualPaneInnerScreen) {
-                FoldInnerDualPaneLayout(
-                    state = state,
-                    hingeWidthDp = foldMetrics.hingeWidthDp,
-                    viewModel = viewModel
+            if (!state.isReady) {
+                // Brief blank themed frame while loading local JSON store
+            } else if (!state.hasCompletedOnboarding) {
+                OnboardingFlow(
+                    onComplete = viewModel::completeOnboarding,
+                    onLoadSampleBudget = viewModel::skipOnboardingWithSampleBudget
                 )
             } else {
-                FoldOuterSinglePaneLayout(
-                    state = state,
-                    viewModel = viewModel
-                )
+                if (foldMetrics.isDualPaneInnerScreen) {
+                    FoldInnerDualPaneLayout(
+                        state = state,
+                        hingeWidthDp = foldMetrics.hingeWidthDp,
+                        viewModel = viewModel
+                    )
+                } else {
+                    FoldOuterSinglePaneLayout(
+                        state = state,
+                        viewModel = viewModel
+                    )
+                }
+
+                // First-launch interactive gesture tutorial overlay (and replayable from Settings)
+                AnimatedVisibility(
+                    visible = showTutorial,
+                    enter = fadeIn(tween(240)),
+                    exit = fadeOut(tween(200))
+                ) {
+                    TutorialOverlay(
+                        isDualPaneFold = foldMetrics.isDualPaneInnerScreen,
+                        onDismiss = viewModel::completeTutorial
+                    )
+                }
             }
         }
     }
 }
 
-/**
- * Galaxy Z Fold 8 Inner Screen (Unfolded) Layout:
- * - Left half: Budget / Savings concentric circles & category list (or History when swiped right).
- * - Hinge-aware center divider.
- * - Right half: Persistent ATM-style Numpad side-by-side.
- * - Settings opens cleanly across the full inner screen for comfortable editing.
- */
 @Composable
 private fun FoldInnerDualPaneLayout(
     state: BudgetUiState,
@@ -189,9 +209,14 @@ private fun FoldInnerDualPaneLayout(
         if (showSettings) {
             CategorySettingsScreen(
                 initialMode = state.activeMode,
+                monthlyBudgetCapCents = state.monthlyBudgetCapCents,
+                allocatedMonthlyCents = state.allocatedMonthlyCents,
+                weekResetDayOfWeek = state.weekResetDayOfWeek,
                 budgetMetrics = state.allBudgetMetrics,
                 savingsMetrics = state.allSavingsMetrics,
                 savingsCategories = state.savingsCategories,
+                onUpdateBudgetProfile = viewModel::updateBudgetProfile,
+                onReplayTutorial = viewModel::replayTutorial,
                 onSaveCategory = viewModel::saveCategory,
                 onDeleteCategory = viewModel::deleteCategory,
                 onBack = viewModel::closeOverlay,
@@ -199,7 +224,6 @@ private fun FoldInnerDualPaneLayout(
             )
         } else {
             Row(modifier = Modifier.fillMaxSize()) {
-                // Left Half: Budget / Savings circles (or History when swiped right)
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -234,6 +258,7 @@ private fun FoldInnerDualPaneLayout(
                                 outerTimeframe = state.outerTimeframe,
                                 outerRing = state.outerRing,
                                 innerRing = state.innerRing,
+                                dailySafeToSpendCents = state.dailySafeToSpendCents,
                                 metrics = state.activeMetrics,
                                 allSavingsCategories = state.savingsCategories,
                                 selectedCategoryId = state.selectedCategory?.id,
@@ -241,8 +266,6 @@ private fun FoldInnerDualPaneLayout(
                                 isDualPaneFold = true,
                                 onSwapRings = viewModel::swapOuterAndInnerCircles,
                                 onCenterTapped = {
-                                    // On Fold inner screen, numpad is already open on the right half;
-                                    // tapping center cycles/confirms readiness or collapses expanded list.
                                     if (state.isCategoryListExpanded) {
                                         viewModel.setCategoryListExpanded(false)
                                     }
@@ -257,7 +280,6 @@ private fun FoldInnerDualPaneLayout(
                     }
                 }
 
-                // Hinge-aware vertical separator matching Galaxy Z Fold 8 crease
                 Box(
                     modifier = Modifier
                         .width(hingeWidthDp)
@@ -272,7 +294,6 @@ private fun FoldInnerDualPaneLayout(
                     )
                 }
 
-                // Right Half: Persistent Live ATM Numpad
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -302,13 +323,6 @@ private fun FoldInnerDualPaneLayout(
     }
 }
 
-/**
- * Galaxy Z Fold 8 Outer Cover Screen (and standard phones) Single-Pane Layout:
- * - Opening Screen with concentric circles, top-right gear, and swipe-up category list.
- * - Tap inside circles or on any category row -> Numpad screen.
- * - Swipe left -> toggle Budget <-> Savings.
- * - Swipe right -> History (Transactions in Budget mode, Savings Contributions in Savings mode).
- */
 @Composable
 private fun FoldOuterSinglePaneLayout(
     state: BudgetUiState,
@@ -347,6 +361,7 @@ private fun FoldOuterSinglePaneLayout(
                     outerTimeframe = state.outerTimeframe,
                     outerRing = state.outerRing,
                     innerRing = state.innerRing,
+                    dailySafeToSpendCents = state.dailySafeToSpendCents,
                     metrics = state.activeMetrics,
                     allSavingsCategories = state.savingsCategories,
                     selectedCategoryId = state.selectedCategory?.id,
@@ -398,9 +413,14 @@ private fun FoldOuterSinglePaneLayout(
             ActiveOverlay.SETTINGS -> {
                 CategorySettingsScreen(
                     initialMode = state.activeMode,
+                    monthlyBudgetCapCents = state.monthlyBudgetCapCents,
+                    allocatedMonthlyCents = state.allocatedMonthlyCents,
+                    weekResetDayOfWeek = state.weekResetDayOfWeek,
                     budgetMetrics = state.allBudgetMetrics,
                     savingsMetrics = state.allSavingsMetrics,
                     savingsCategories = state.savingsCategories,
+                    onUpdateBudgetProfile = viewModel::updateBudgetProfile,
+                    onReplayTutorial = viewModel::replayTutorial,
                     onSaveCategory = viewModel::saveCategory,
                     onDeleteCategory = viewModel::deleteCategory,
                     onBack = viewModel::closeOverlay

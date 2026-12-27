@@ -86,4 +86,42 @@ class BudgetRepositoryTest {
         repo.restoreTransactions(removed)
         assertEquals(3, repo.state.value.transactions.size)
     }
+
+    @Test
+    fun freshLaunch_requiresOnboardingThenTutorial() = runTest {
+        val repo = BudgetRepository(dataStore = InMemoryBudgetDataStore(initial = null))
+        repo.initialize()
+
+        assertEquals(false, repo.state.value.hasCompletedOnboarding)
+        assertEquals(false, repo.state.value.hasSeenTutorial)
+        assertTrue(repo.state.value.categories.isEmpty())
+
+        val budCat = BudgetCategory(
+            id = "b1", name = "Groceries", iconKey = "groceries", colorArgb = 0xFF34D399L,
+            mode = AppMode.BUDGET, weeklyAmountCents = 150_00L, monthlyAmountCents = 650_00L
+        )
+        val savCat = BudgetCategory(
+            id = "s1", name = "Emergency", iconKey = "savings", colorArgb = 0xFF4ADE80L,
+            mode = AppMode.SAVINGS, savingsGoalMode = SavingsGoalMode.RECURRING,
+            weeklyAmountCents = 50_00L, monthlyAmountCents = 216_67L
+        )
+
+        repo.completeOnboarding(
+            monthlyBudgetCapCents = 2500_00L,
+            weekResetDayOfWeek = 7,
+            categories = listOf(budCat, savCat)
+        )
+
+        assertTrue(repo.state.value.hasCompletedOnboarding)
+        assertEquals(false, repo.state.value.hasSeenTutorial)
+        assertEquals(2500_00L, repo.state.value.monthlyBudgetCapCents)
+        assertEquals(7, repo.state.value.weekResetDayOfWeek)
+        assertEquals(2, repo.state.value.categories.size)
+
+        repo.markTutorialCompleted()
+        assertTrue(repo.state.value.hasSeenTutorial)
+
+        repo.reopenTutorial()
+        assertEquals(false, repo.state.value.hasSeenTutorial)
+    }
 }

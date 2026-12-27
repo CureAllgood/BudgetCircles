@@ -10,7 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -82,12 +81,78 @@ class BudgetRepository(
         mutex.withLock {
             val loaded = dataStore.load()
             if (loaded != null) {
-                _state.value = loaded
+                // Backwards-compatibility: if an existing saved file already has categories
+                // from an older build without onboarding flags, treat onboarding as completed.
+                val migrated = if (!loaded.hasCompletedOnboarding && loaded.categories.isNotEmpty()) {
+                    loaded.copy(hasCompletedOnboarding = true)
+                } else {
+                    loaded
+                }
+                _state.value = migrated
             } else {
-                val starter = starterFactory()
-                _state.value = starter
-                dataStore.save(starter)
+                // Fresh first launch -> enter onboarding to build the budget & view tutorial.
+                _state.value = BudgetCirclesStoreData(
+                    hasCompletedOnboarding = false,
+                    hasSeenTutorial = false
+                )
             }
+        }
+    }
+
+    suspend fun completeOnboarding(
+        monthlyBudgetCapCents: Long,
+        weekResetDayOfWeek: Int,
+        categories: List<BudgetCategory>
+    ) {
+        mutateAndPersist { current ->
+            val indexed = categories
+                .groupBy { it.mode }
+                .values
+                .flatMap { modeList ->
+                    modeList.mapIndexed { idx, cat -> cat.copy(sortOrder = idx) }
+                }
+            current.copy(
+                categories = indexed,
+                transactions = emptyList(),
+                monthlyBudgetCapCents = monthlyBudgetCapCents.coerceAtLeast(0L),
+                weekResetDayOfWeek = weekResetDayOfWeek.coerceIn(1, 7),
+                hasCompletedOnboarding = true,
+                hasSeenTutorial = false
+            )
+        }
+    }
+
+    suspend fun loadSampleStarterBudget() {
+        mutateAndPersist {
+            starterFactory().copy(
+                monthlyBudgetCapCents = 2500_00L,
+                hasCompletedOnboarding = true,
+                hasSeenTutorial = false
+            )
+        }
+    }
+
+    suspend fun markTutorialCompleted() {
+        mutateAndPersist { current ->
+            current.copy(hasSeenTutorial = true)
+        }
+    }
+
+    suspend fun reopenTutorial() {
+        mutateAndPersist { current ->
+            current.copy(hasSeenTutorial = false)
+        }
+    }
+
+    suspend fun updateBudgetProfile(
+        monthlyBudgetCapCents: Long,
+        weekResetDayOfWeek: Int
+    ) {
+        mutateAndPersist { current ->
+            current.copy(
+                monthlyBudgetCapCents = monthlyBudgetCapCents.coerceAtLeast(0L),
+                weekResetDayOfWeek = weekResetDayOfWeek.coerceIn(1, 7)
+            )
         }
     }
 
@@ -115,9 +180,6 @@ class BudgetRepository(
             val trimmedNote = note.trim()
             val primaryId = UUID.randomUUID().toString()
 
-            // Linked Budget -> Savings rule:
-            // When subtracting from a Budget category linked to a Savings category,
-            // automatically add the exact same amount to that Savings category.
             val linkedSavingsCat = if (mode == AppMode.BUDGET && !isAddition && category.linkedSavingsCategoryId != null) {
                 current.categories.find {
                     it.id == category.linkedSavingsCategoryId && it.mode == AppMode.SAVINGS
@@ -171,10 +233,6 @@ class BudgetRepository(
         return result
     }
 
-    /**
-     * Deletes a transaction (and its paired auto-linked transaction, if any).
-     * Returns all removed transactions so callers can support Undo.
-     */
     suspend fun deleteTransaction(transactionId: String): List<CircleTransaction> {
         var removed: List<CircleTransaction> = emptyList()
         mutateAndPersist { current ->

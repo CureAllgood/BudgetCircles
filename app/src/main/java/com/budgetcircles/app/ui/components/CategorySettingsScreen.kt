@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -42,6 +43,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +55,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,9 +96,14 @@ private val settingsDateFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
 @Composable
 fun CategorySettingsScreen(
     initialMode: AppMode,
+    monthlyBudgetCapCents: Long,
+    allocatedMonthlyCents: Long,
+    weekResetDayOfWeek: Int,
     budgetMetrics: List<CategoryMetrics>,
     savingsMetrics: List<CategoryMetrics>,
     savingsCategories: List<BudgetCategory>,
+    onUpdateBudgetProfile: (monthlyCapCents: Long, weekResetDayOfWeek: Int) -> Unit,
+    onReplayTutorial: () -> Unit,
     onSaveCategory: (BudgetCategory) -> Unit,
     onDeleteCategory: (String) -> Unit,
     onBack: () -> Unit,
@@ -104,10 +112,12 @@ fun CategorySettingsScreen(
     var activeTab by remember(initialMode) { mutableStateOf(initialMode) }
     var editingCategory by remember { mutableStateOf<BudgetCategory?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
+    var showBudgetProfileEditor by remember { mutableStateOf(false) }
 
     val savingsLookup = savingsCategories.associateBy { it.id }
     val activeList = if (activeTab == AppMode.BUDGET) budgetMetrics else savingsMetrics
     val accent = if (activeTab == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
+    val resetDayLabel = if (weekResetDayOfWeek == 7) "Sundays" else "Mondays"
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -141,14 +151,98 @@ fun CategorySettingsScreen(
                         color = BudgetPalette.TextPrimary
                     )
                     Text(
-                        text = "Weekly resets Mondays · Monthly resets 1st",
+                        text = "Weekly resets $resetDayLabel · Monthly resets 1st",
                         style = MaterialTheme.typography.labelSmall,
                         color = BudgetPalette.TextSecondary
                     )
                 }
+                IconButton(
+                    onClick = onReplayTutorial,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(BudgetPalette.CardGlass)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                        contentDescription = "Replay gesture tutorial",
+                        tint = BudgetPalette.TextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Monthly Budget Cap & Allocation Summary Card
+            Surface(
+                onClick = { showBudgetProfileEditor = true },
+                shape = RoundedCornerShape(14.dp),
+                color = BudgetPalette.CardGlass,
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (monthlyBudgetCapCents > 0L) {
+                                    "Monthly Budget: ${BudgetMath.formatWholeOrExactCents(monthlyBudgetCapCents)}"
+                                } else {
+                                    "Set Monthly Budget Cap"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = BudgetPalette.TextPrimary
+                            )
+                            val allocText = if (monthlyBudgetCapCents > 0L) {
+                                val diff = monthlyBudgetCapCents - allocatedMonthlyCents
+                                if (diff >= 0L) {
+                                    "Allocated ${BudgetMath.formatWholeOrExactCents(allocatedMonthlyCents)} · ${BudgetMath.formatWholeOrExactCents(diff)} unallocated"
+                                } else {
+                                    "Allocated ${BudgetMath.formatWholeOrExactCents(allocatedMonthlyCents)} · ${BudgetMath.formatWholeOrExactCents(-diff)} over cap"
+                                }
+                            } else {
+                                "Total allocated: ${BudgetMath.formatWholeOrExactCents(allocatedMonthlyCents)}/mo"
+                            }
+                            Text(
+                                text = allocText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (monthlyBudgetCapCents > 0L && allocatedMonthlyCents > monthlyBudgetCapCents) {
+                                    BudgetPalette.SubtractCoral
+                                } else {
+                                    BudgetPalette.TextSecondary
+                                }
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit monthly budget cap",
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (monthlyBudgetCapCents > 0L) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val progress = (allocatedMonthlyCents.toFloat() / monthlyBudgetCapCents.toFloat()).coerceIn(0f, 1f)
+                        val over = allocatedMonthlyCents > monthlyBudgetCapCents
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = if (over) BudgetPalette.SubtractCoral else accent,
+                            trackColor = Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Mode Tabs: Budget vs Savings
             Row(
@@ -246,6 +340,124 @@ fun CategorySettingsScreen(
                 editingCategory = null
             }
         )
+    }
+
+    if (showBudgetProfileEditor) {
+        BudgetProfileEditorSheet(
+            initialCapCents = monthlyBudgetCapCents,
+            initialResetDay = weekResetDayOfWeek,
+            onDismiss = { showBudgetProfileEditor = false },
+            onSave = { newCap, newDay ->
+                onUpdateBudgetProfile(newCap, newDay)
+                showBudgetProfileEditor = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BudgetProfileEditorSheet(
+    initialCapCents: Long,
+    initialResetDay: Int,
+    onDismiss: () -> Unit,
+    onSave: (Long, Int) -> Unit
+) {
+    var capText by remember { mutableStateOf(formatInputDollars(initialCapCents)) }
+    var resetDay by remember { mutableIntStateOf(initialResetDay) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = BudgetPalette.BudgetBgMid
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Monthly Budget & Reset Day",
+                style = MaterialTheme.typography.titleLarge,
+                color = BudgetPalette.TextPrimary
+            )
+
+            OutlinedTextField(
+                value = capText,
+                onValueChange = { capText = sanitizeDecimalInput(it) },
+                label = { Text("Monthly Budget Cap ($)") },
+                prefix = { Text("$", color = BudgetPalette.TextSecondary) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = BudgetPalette.BudgetAccent,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                    focusedTextColor = BudgetPalette.TextPrimary,
+                    unfocusedTextColor = BudgetPalette.TextPrimary,
+                    focusedLabelColor = BudgetPalette.BudgetAccent,
+                    unfocusedLabelColor = BudgetPalette.TextSecondary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Weekly Circle Resets Every",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = BudgetPalette.TextSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = resetDay == 1,
+                        onClick = { resetDay = 1 },
+                        label = { Text("Monday") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BudgetPalette.BudgetAccent.copy(alpha = 0.25f),
+                            selectedLabelColor = BudgetPalette.TextPrimary,
+                            containerColor = BudgetPalette.CardGlass,
+                            labelColor = BudgetPalette.TextSecondary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = resetDay == 7,
+                        onClick = { resetDay = 7 },
+                        label = { Text("Sunday") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BudgetPalette.BudgetAccent.copy(alpha = 0.25f),
+                            selectedLabelColor = BudgetPalette.TextPrimary,
+                            containerColor = BudgetPalette.CardGlass,
+                            labelColor = BudgetPalette.TextSecondary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Button(
+                onClick = { onSave(parseDollarsToCents(capText), resetDay) },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BudgetPalette.BudgetAccent,
+                    contentColor = Color(0xFF041423)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Text(
+                    text = "Save Budget Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
     }
 }
 

@@ -1,11 +1,8 @@
 package com.budgetcircles.app.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,6 +91,7 @@ fun CirclesDashboardPane(
     outerTimeframe: Timeframe,
     outerRing: RingSummary,
     innerRing: RingSummary,
+    dailySafeToSpendCents: Long,
     metrics: List<CategoryMetrics>,
     allSavingsCategories: List<BudgetCategory>,
     selectedCategoryId: String?,
@@ -258,7 +256,10 @@ fun CirclesDashboardPane(
                         }
                     }
                     val summaryLine = if (mode == AppMode.BUDGET) {
-                        "${BudgetMath.formatCents(outerRing.totalCurrentCents)} left"
+                        val dailyNote = if (dailySafeToSpendCents > 0L) {
+                            " · ~${BudgetMath.formatWholeOrExactCents(dailySafeToSpendCents)}/day"
+                        } else ""
+                        "${BudgetMath.formatCents(outerRing.totalCurrentCents)} left$dailyNote"
                     } else {
                         "${BudgetMath.formatCents(outerRing.totalCurrentCents)} of ${BudgetMath.formatWholeOrExactCents(outerRing.totalTargetCents)}"
                     }
@@ -432,7 +433,7 @@ fun CirclesDashboardPane(
                         .weight(1f)
                         .nestedScroll(sheetNestedScroll),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp)
+                    contentPadding = PaddingValues(bottom = 4.dp)
                 ) {
                     items(metrics, key = { it.category.id }) { item ->
                         CategoryBudgetRow(
@@ -443,38 +444,6 @@ fun CirclesDashboardPane(
                             onClick = { onCategoryClicked(item.category.id) }
                         )
                     }
-                }
-            }
-
-            // Bottom subtle gesture hint strip (visible when collapsed)
-            AnimatedVisibility(
-                visible = !isExpanded,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (mode == AppMode.BUDGET) "→ Transactions" else "→ Contributions",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BudgetPalette.TextMuted
-                    )
-                    Text(
-                        text = "↑ All categories",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BudgetPalette.TextMuted,
-                        modifier = Modifier.clickable { onToggleExpanded(true) }
-                    )
-                    Text(
-                        text = if (mode == AppMode.BUDGET) "← Savings" else "← Budget",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BudgetPalette.TextMuted
-                    )
                 }
             }
         }
