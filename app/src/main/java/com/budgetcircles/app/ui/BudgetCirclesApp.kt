@@ -1,6 +1,8 @@
 package com.budgetcircles.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -14,37 +16,52 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowLayoutInfo
+import com.budgetcircles.app.domain.BudgetMath
 import com.budgetcircles.app.model.AppMode
+import com.budgetcircles.app.model.BudgetCirclesStoreData
 import com.budgetcircles.app.ui.components.CategorySettingsScreen
 import com.budgetcircles.app.ui.components.CirclesDashboardPane
 import com.budgetcircles.app.ui.components.HistoryScreen
@@ -52,6 +69,10 @@ import com.budgetcircles.app.ui.components.NumpadPanel
 import com.budgetcircles.app.ui.components.OnboardingFlow
 import com.budgetcircles.app.ui.components.TutorialOverlay
 import com.budgetcircles.app.ui.theme.BudgetPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 @Immutable
 data class FoldLayoutMetrics(
@@ -130,6 +151,71 @@ fun BudgetCirclesApp(
     val shell by viewModel.shellState.collectAsStateWithLifecycle()
     val foldMetrics = rememberFoldLayoutMetrics(windowLayoutInfo)
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var pendingImportData by remember { mutableStateOf<BudgetCirclesStoreData?>(null) }
+
+    // Storage Access Framework Export CSV launcher (no storage permissions needed)
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val csvText = viewModel.exportCsvText()
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("Unable to open destination file.")
+                    stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(csvText)
+                    }
+                }
+            }
+            if (result.isSuccess) {
+                viewModel.showNotice("Exported Budget Circles CSV backup")
+            } else {
+                viewModel.showNotice("Export failed: ${result.exceptionOrNull()?.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    // Storage Access Framework Import CSV launcher
+    val importCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("Unable to read selected file.")
+                    val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    viewModel.decodeCsvImport(text).getOrThrow()
+                }
+            }
+            parsed.onSuccess { data ->
+                pendingImportData = data
+            }.onFailure { err ->
+                viewModel.showNotice("Import failed: ${err.message ?: "invalid CSV file"}")
+            }
+        }
+    }
+
+    val launchExportCsv = remember(exportCsvLauncher) {
+        {
+            val fileName = "budget_circles_${LocalDate.now()}.csv"
+            exportCsvLauncher.launch(fileName)
+        }
+    }
+
+    val launchImportCsv = remember(importCsvLauncher) {
+        {
+            importCsvLauncher.launch(
+                arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")
+            )
+        }
+    }
 
     val showTutorial = shell.isReady && shell.hasCompletedOnboarding && !shell.hasSeenTutorial
 
@@ -178,19 +264,24 @@ fun BudgetCirclesApp(
                 } else if (!shell.hasCompletedOnboarding) {
                     OnboardingFlow(
                         onComplete = viewModel::completeOnboarding,
-                        onLoadSampleBudget = viewModel::skipOnboardingWithSampleBudget
+                        onLoadSampleBudget = viewModel::skipOnboardingWithSampleBudget,
+                        onImportCsv = launchImportCsv
                     )
                 } else {
                     if (foldMetrics.isDualPaneInnerScreen) {
                         FoldInnerDualPaneLayout(
                             activeOverlay = shell.activeOverlay,
                             hingeWidthDp = foldMetrics.hingeWidthDp,
-                            viewModel = viewModel
+                            viewModel = viewModel,
+                            onExportCsv = launchExportCsv,
+                            onImportCsv = launchImportCsv
                         )
                     } else {
                         FoldOuterSinglePaneLayout(
                             activeOverlay = shell.activeOverlay,
-                            viewModel = viewModel
+                            viewModel = viewModel,
+                            onExportCsv = launchExportCsv,
+                            onImportCsv = launchImportCsv
                         )
                     }
 
@@ -208,13 +299,77 @@ fun BudgetCirclesApp(
             }
         }
     }
+
+    // Import confirmation dialog showing backup contents before replacing local data
+    pendingImportData?.let { candidate ->
+        val budgetCount = candidate.categories.count { it.mode == AppMode.BUDGET }
+        val savingsCount = candidate.categories.count { it.mode == AppMode.SAVINGS }
+        val txCount = candidate.transactions.size
+        AlertDialog(
+            onDismissRequest = { pendingImportData = null },
+            containerColor = BudgetPalette.BudgetBgMid,
+            title = {
+                Text(
+                    text = "Import CSV Backup?",
+                    color = BudgetPalette.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        text = buildString {
+                            append("Found:\n")
+                            append("• $budgetCount budget categories\n")
+                            append("• $savingsCount savings goals\n")
+                            append("• $txCount transactions & contributions")
+                            if (candidate.monthlyBudgetCapCents > 0L) {
+                                append("\n• Monthly budget cap: ${BudgetMath.formatWholeOrExactCents(candidate.monthlyBudgetCapCents)}")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BudgetPalette.TextPrimary
+                    )
+                    if (shell.hasCompletedOnboarding) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "This will replace your current categories and transaction history.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BudgetPalette.SubtractCoral
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.confirmImportData(candidate)
+                        pendingImportData = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BudgetPalette.AddEmerald,
+                        contentColor = Color(0xFF041423)
+                    )
+                ) {
+                    Text("Import", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportData = null }) {
+                    Text("Cancel", color = BudgetPalette.TextSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun FoldInnerDualPaneLayout(
     activeOverlay: ActiveOverlay,
     hingeWidthDp: Dp,
-    viewModel: BudgetViewModel
+    viewModel: BudgetViewModel,
+    onExportCsv: () -> Unit,
+    onImportCsv: () -> Unit
 ) {
     AnimatedContent(
         targetState = activeOverlay == ActiveOverlay.SETTINGS,
@@ -222,7 +377,12 @@ private fun FoldInnerDualPaneLayout(
         label = "foldSettingsTransition"
     ) { showSettings ->
         if (showSettings) {
-            SettingsHost(viewModel = viewModel, modifier = Modifier.fillMaxSize())
+            SettingsHost(
+                viewModel = viewModel,
+                onExportCsv = onExportCsv,
+                onImportCsv = onImportCsv,
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
             Row(modifier = Modifier.fillMaxSize()) {
                 Box(
@@ -268,7 +428,6 @@ private fun FoldInnerDualPaneLayout(
                     )
                 }
 
-                // Right Half: Isolated NumpadHost — typing never recomposes the left pane!
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -288,7 +447,9 @@ private fun FoldInnerDualPaneLayout(
 @Composable
 private fun FoldOuterSinglePaneLayout(
     activeOverlay: ActiveOverlay,
-    viewModel: BudgetViewModel
+    viewModel: BudgetViewModel,
+    onExportCsv: () -> Unit,
+    onImportCsv: () -> Unit
 ) {
     AnimatedContent(
         targetState = activeOverlay,
@@ -318,7 +479,11 @@ private fun FoldOuterSinglePaneLayout(
                 closeOverlayOnEnter = true
             )
             ActiveOverlay.HISTORY -> HistoryHost(viewModel = viewModel)
-            ActiveOverlay.SETTINGS -> SettingsHost(viewModel = viewModel)
+            ActiveOverlay.SETTINGS -> SettingsHost(
+                viewModel = viewModel,
+                onExportCsv = onExportCsv,
+                onImportCsv = onImportCsv
+            )
         }
     }
 }
@@ -402,6 +567,8 @@ private fun HistoryHost(viewModel: BudgetViewModel) {
 @Composable
 private fun SettingsHost(
     viewModel: BudgetViewModel,
+    onExportCsv: () -> Unit,
+    onImportCsv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val settings by viewModel.settingsState.collectAsStateWithLifecycle()
@@ -415,6 +582,8 @@ private fun SettingsHost(
         savingsCategories = settings.savingsCategories,
         onUpdateBudgetProfile = viewModel::updateBudgetProfile,
         onReplayTutorial = viewModel::replayTutorial,
+        onExportCsv = onExportCsv,
+        onImportCsv = onImportCsv,
         onSaveCategory = viewModel::saveCategory,
         onDeleteCategory = viewModel::deleteCategory,
         onBack = viewModel::closeOverlay,

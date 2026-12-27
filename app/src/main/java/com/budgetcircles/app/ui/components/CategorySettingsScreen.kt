@@ -32,7 +32,9 @@ import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -104,6 +106,8 @@ fun CategorySettingsScreen(
     savingsCategories: List<BudgetCategory>,
     onUpdateBudgetProfile: (monthlyCapCents: Long, weekResetDayOfWeek: Int) -> Unit,
     onReplayTutorial: () -> Unit,
+    onExportCsv: () -> Unit,
+    onImportCsv: () -> Unit,
     onSaveCategory: (BudgetCategory) -> Unit,
     onDeleteCategory: (String) -> Unit,
     onBack: () -> Unit,
@@ -114,7 +118,7 @@ fun CategorySettingsScreen(
     var isCreatingNew by remember { mutableStateOf(false) }
     var showBudgetProfileEditor by remember { mutableStateOf(false) }
 
-    val savingsLookup = savingsCategories.associateBy { it.id }
+    val savingsLookup = remember(savingsCategories) { savingsCategories.associateBy { it.id } }
     val activeList = if (activeTab == AppMode.BUDGET) budgetMetrics else savingsMetrics
     val accent = if (activeTab == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
     val resetDayLabel = if (weekResetDayOfWeek == 7) "Sundays" else "Mondays"
@@ -237,6 +241,72 @@ fun CategorySettingsScreen(
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(CircleShape)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // CSV Backup & Restore Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    onClick = onExportCsv,
+                    shape = RoundedCornerShape(12.dp),
+                    color = BudgetPalette.CardGlass,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Export CSV",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BudgetPalette.TextPrimary
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onImportCsv,
+                    shape = RoundedCornerShape(12.dp),
+                    color = BudgetPalette.CardGlass,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Upload,
+                            contentDescription = null,
+                            tint = BudgetPalette.AddEmerald,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Import CSV",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BudgetPalette.TextPrimary
                         )
                     }
                 }

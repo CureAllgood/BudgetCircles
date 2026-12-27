@@ -130,6 +130,7 @@ private val savingsGoalSuggestions = listOf(
 fun OnboardingFlow(
     onComplete: (monthlyBudgetCapCents: Long, weekResetDayOfWeek: Int, categories: List<BudgetCategory>) -> Unit,
     onLoadSampleBudget: () -> Unit,
+    onImportCsv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var step by remember { mutableIntStateOf(0) }
@@ -269,12 +270,21 @@ fun OnboardingFlow(
                     }
                 }
 
-                TextButton(onClick = onLoadSampleBudget) {
-                    Text(
-                        text = "Use sample",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = BudgetPalette.BudgetAccent
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onImportCsv) {
+                        Text(
+                            text = "Import CSV",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BudgetPalette.AddEmerald
+                        )
+                    }
+                    TextButton(onClick = onLoadSampleBudget) {
+                        Text(
+                            text = "Sample",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BudgetPalette.BudgetAccent
+                        )
+                    }
                 }
             }
 

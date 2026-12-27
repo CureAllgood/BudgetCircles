@@ -156,6 +156,15 @@ class BudgetRepository(
         }
     }
 
+    suspend fun importData(imported: BudgetCirclesStoreData) {
+        mutateAndPersist {
+            imported.copy(
+                hasCompletedOnboarding = true,
+                hasSeenTutorial = true
+            )
+        }
+    }
+
     suspend fun setOuterTimeframe(timeframe: Timeframe) {
         mutateAndPersist { current ->
             current.copy(outerTimeframe = timeframe)

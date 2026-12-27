@@ -4,12 +4,14 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.budgetcircles.app.data.BudgetCsvCodec
 import com.budgetcircles.app.data.BudgetRepository
 import com.budgetcircles.app.domain.BudgetMath
 import com.budgetcircles.app.domain.CategoryMetrics
 import com.budgetcircles.app.domain.RingSummary
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
+import com.budgetcircles.app.model.BudgetCirclesStoreData
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.Timeframe
 import kotlinx.coroutines.Dispatchers
@@ -439,6 +441,37 @@ class BudgetViewModel(
             navState.update {
                 it.copy(snackbarNotice = SnackbarNotice(message = "Budget settings updated"))
             }
+        }
+    }
+
+    fun exportCsvText(): String = BudgetCsvCodec.encode(repository.state.value)
+
+    fun decodeCsvImport(csvText: String): Result<BudgetCirclesStoreData> =
+        BudgetCsvCodec.decode(csvText)
+
+    fun confirmImportData(data: BudgetCirclesStoreData) {
+        viewModelScope.launch {
+            repository.importData(data)
+            numpadInput.value = NumpadInputState(cents = 0L, isAddition = false, note = "")
+            navState.update {
+                it.copy(
+                    activeMode = AppMode.BUDGET,
+                    activeOverlay = ActiveOverlay.NONE,
+                    isCategoryListExpanded = false,
+                    selectedBudgetCategoryId = null,
+                    selectedSavingsCategoryId = null,
+                    historyCategoryFilterId = null,
+                    snackbarNotice = SnackbarNotice(
+                        message = "Imported ${data.categories.size} categories & ${data.transactions.size} entries"
+                    )
+                )
+            }
+        }
+    }
+
+    fun showNotice(message: String) {
+        navState.update {
+            it.copy(snackbarNotice = SnackbarNotice(message = message))
         }
     }
 

@@ -26,6 +26,9 @@ A visual, gesture-driven budgeting and savings Android app built with **Kotlin, 
 - **Flexible Budget & Savings Schedules**:
   - **Budget**: Enter a weekly or monthly amount and auto-calculate the other (resets Mondays & 1st of the month).
   - **Savings**: Choose either a **Target Date Goal** (set total target + date and auto-calculate required weekly/monthly pace to close the circles) OR a **Recurring Weekly/Monthly Contribution**.
+- **Single-File CSV Backup & Restore**:
+  - Export all budget settings, categories, savings target dates, Budget → Savings links, and full transaction history into a single human-readable `.csv` file via Android's native file picker (Google Drive, Downloads, etc.), editable in Google Sheets/Excel.
+  - Import directly from Settings or right on Step 1 of Onboarding (with a preview confirmation dialog) so your data carries effortlessly across app updates and reinstalls.
 - **Galaxy Z Fold 8 Optimization**:
   - **Outer Cover Screen**: Single-pane flow with full-screen circles, swipe-up category drawer, and slide-over numpad.
   - **Inner Unfolded Screen**: Hinge-aware dual-pane split with Budget/Savings circles on the **left half** and the live ATM numpad docked on the **right half** (preserving live input state across fold/unfold transitions).
