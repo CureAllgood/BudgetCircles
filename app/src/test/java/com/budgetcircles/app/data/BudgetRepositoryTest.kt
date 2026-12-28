@@ -124,4 +124,58 @@ class BudgetRepositoryTest {
         repo.reopenTutorial()
         assertEquals(false, repo.state.value.hasSeenTutorial)
     }
+
+    @Test
+    fun fixedBillAutoDeduct_runsOncePerMonthAndUpdatesAndReordersWork() = runTest {
+        val rent = BudgetCategory(
+            id = "rent", name = "Rent", iconKey = "home", colorArgb = 0xFF38BDF8L,
+            mode = AppMode.BUDGET, monthlyAmountCents = 1950_00L, weeklyAmountCents = 450_00L,
+            isFixedBill = true, autoDeductDayOfMonth = 1, sortOrder = 0
+        )
+        val food = BudgetCategory(
+            id = "food", name = "Groceries", iconKey = "groceries", colorArgb = 0xFF34D399L,
+            mode = AppMode.BUDGET, monthlyAmountCents = 500_00L, weeklyAmountCents = 115_38L,
+            sortOrder = 1
+        )
+        val store = InMemoryBudgetDataStore(
+            BudgetCirclesStoreData(
+                categories = listOf(rent, food),
+                hasCompletedOnboarding = true,
+                hasSeenTutorial = true
+            )
+        )
+        val repo = BudgetRepository(dataStore = store)
+        val jan5 = java.time.LocalDate.of(2027, 1, 5)
+
+        // First init on Jan 5 -> auto-deducts Rent once for 2027-01
+        repo.initialize(today = jan5, zoneId = java.time.ZoneOffset.UTC)
+        assertEquals(1, repo.state.value.transactions.size)
+        assertEquals(1950_00L, repo.state.value.transactions.single().amountCents)
+        assertEquals("2027-01", repo.state.value.categories.first { it.id == "rent" }.lastAutoDeductYearMonth)
+
+        // Second init in same month -> does NOT duplicate auto-deduct
+        repo.initialize(today = jan5.plusDays(3), zoneId = java.time.ZoneOffset.UTC)
+        assertEquals(1, repo.state.value.transactions.size)
+
+        // Edit transaction amount, note, and category
+        val txId = repo.state.value.transactions.single().id
+        repo.updateTransaction(
+            transactionId = txId,
+            newCategoryId = "food",
+            newAmountCents = 88_50L,
+            newIsAddition = false,
+            newNote = "Edited note",
+            newTimestampEpochMillis = 123456789L
+        )
+        val edited = repo.state.value.transactions.single()
+        assertEquals("food", edited.categoryId)
+        assertEquals(88_50L, edited.amountCents)
+        assertEquals("Edited note", edited.note)
+        assertEquals(123456789L, edited.timestampEpochMillis)
+
+        // Reorder categories
+        repo.reorderCategories(AppMode.BUDGET, listOf("food", "rent"))
+        val orderedNames = repo.state.value.categories.sortedBy { it.sortOrder }.map { it.name }
+        assertEquals(listOf("Groceries", "Rent"), orderedNames)
+    }
 }

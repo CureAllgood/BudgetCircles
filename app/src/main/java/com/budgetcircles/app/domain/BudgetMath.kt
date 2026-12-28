@@ -3,6 +3,8 @@ package com.budgetcircles.app.domain
 import androidx.compose.runtime.Immutable
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
+import com.budgetcircles.app.model.CategoryBillFilter
+import com.budgetcircles.app.model.CategorySortOption
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.SavingsGoalMode
 import com.budgetcircles.app.model.Timeframe
@@ -53,13 +55,11 @@ data class CategoryMetrics(
         Timeframe.MONTH -> monthValueCents
     }
 
-    /** Remaining needed in savings to hit the period target (0 if met/exceeded). */
     fun periodRemainingToGoal(timeframe: Timeframe): Long {
         val target = targetFor(timeframe)
         return max(0L, target - valueFor(timeframe))
     }
 
-    /** Fraction in [0f, 1f] of this category's own period bar. */
     fun progressFraction(timeframe: Timeframe): Float {
         val target = targetFor(timeframe)
         if (target <= 0L) {
@@ -90,7 +90,13 @@ data class RingSummary(
     val totalTargetCents: Long,
     /** In BUDGET mode: total remaining; in SAVINGS mode: total saved in period. */
     val totalCurrentCents: Long,
-    val segments: List<RingSegment>
+    val segments: List<RingSegment>,
+    /**
+     * Normalized position in [0f, 1f] clockwise from 12 o'clock for the "Today" pace tick:
+     * - BUDGET mode: fraction of the week/month REMAINING (if colored arc extends past tick, you're under budget!).
+     * - SAVINGS mode: fraction of the week/month ELAPSED (if colored arc extends past tick, you're ahead of savings pace!).
+     */
+    val paceMarkerFraction: Float = 0.5f
 ) {
     val totalSweepFraction: Float = segments
         .sumOf { it.sweepFraction.toDouble() }
@@ -135,6 +141,35 @@ object BudgetMath {
         return max(1L, ChronoUnit.DAYS.between(today, nextMonthStart))
     }
 
+    /**
+     * Computes the "Today" pace tick position in [0f, 1f] clockwise from 12 o'clock.
+     * Uses mid-day (dayIndex + 0.5) so even on the 1st or last day the tick is cleanly visible.
+     */
+    fun computePaceMarkerFraction(
+        timeframe: Timeframe,
+        mode: AppMode,
+        today: LocalDate = LocalDate.now(),
+        weekResetDayOfWeek: Int = 1
+    ): Float {
+        val elapsedFraction = when (timeframe) {
+            Timeframe.WEEK -> {
+                val start = weekStartDate(today, weekResetDayOfWeek)
+                val dayIndex = ChronoUnit.DAYS.between(start, today).coerceIn(0L, 6L)
+                ((dayIndex + 0.5f) / 7f).coerceIn(0.03f, 0.97f)
+            }
+            Timeframe.MONTH -> {
+                val totalDays = today.lengthOfMonth().coerceAtLeast(28).toFloat()
+                val dayIndex = (today.dayOfMonth - 1).coerceAtLeast(0)
+                ((dayIndex + 0.5f) / totalDays).coerceIn(0.03f, 0.97f)
+            }
+        }
+        return if (mode == AppMode.BUDGET) {
+            (1f - elapsedFraction).coerceIn(0.03f, 0.97f)
+        } else {
+            elapsedFraction
+        }
+    }
+
     /** Daily safe-to-spend pace for the active budget timeframe. */
     fun dailySafeToSpendCents(
         remainingCents: Long,
@@ -148,6 +183,60 @@ object BudgetMath {
             Timeframe.MONTH -> daysRemainingInMonth(today)
         }
         return remainingCents / daysLeft
+    }
+
+    /**
+     * Filters and sorts CategoryMetrics according to the user's Filter Cone selections.
+     */
+    fun applyFilterAndSort(
+        metrics: List<CategoryMetrics>,
+        mode: AppMode,
+        outerTimeframe: Timeframe,
+        billFilter: CategoryBillFilter,
+        sortOption: CategorySortOption
+    ): List<CategoryMetrics> {
+        val filtered = if (mode == AppMode.BUDGET) {
+            when (billFilter) {
+                CategoryBillFilter.ALL -> metrics
+                CategoryBillFilter.FLEXIBLE -> metrics.filter { !it.category.isFixedBill }
+                CategoryBillFilter.FIXED -> metrics.filter { it.category.isFixedBill }
+            }
+        } else {
+            metrics
+        }
+
+        return when (sortOption) {
+            CategorySortOption.CUSTOM -> filtered.sortedBy { it.category.sortOrder }
+            CategorySortOption.HIGH_TO_LOW -> filtered.sortedByDescending { it.valueFor(outerTimeframe) }
+            CategorySortOption.LOW_TO_HIGH -> filtered.sortedBy { it.valueFor(outerTimeframe) }
+            CategorySortOption.ALPHABETICAL -> filtered.sortedBy { it.category.name.lowercase() }
+        }
+    }
+
+    /**
+     * Extracts up to [limit] most recent unique non-blank notes for a category (for 1-tap note chips).
+     */
+    fun recentNotesForCategory(
+        transactions: List<CircleTransaction>,
+        categoryId: String?,
+        limit: Int = 4
+    ): List<String> {
+        if (categoryId == null) return emptyList()
+        val seen = LinkedHashSet<String>(limit)
+        val result = ArrayList<String>(limit)
+        val sorted = transactions
+            .asSequence()
+            .filter { it.categoryId == categoryId && it.note.isNotBlank() && !it.isAutoLinkedTransfer }
+            .sortedByDescending { it.timestampEpochMillis }
+        for (tx in sorted) {
+            val trimmed = tx.note.trim()
+            val key = trimmed.lowercase()
+            if (seen.add(key)) {
+                result.add(trimmed)
+                if (result.size >= limit) break
+            }
+        }
+        return result
     }
 
     fun computeMetrics(
@@ -319,11 +408,21 @@ object BudgetMath {
     fun buildRingSummary(
         metrics: List<CategoryMetrics>,
         timeframe: Timeframe,
-        mode: AppMode
+        mode: AppMode,
+        today: LocalDate = LocalDate.now(),
+        weekResetDayOfWeek: Int = 1,
+        excludeFixedBills: Boolean = false
     ): RingSummary {
+        val paceFraction = computePaceMarkerFraction(timeframe, mode, today, weekResetDayOfWeek)
+        val eligible = if (mode == AppMode.BUDGET && excludeFixedBills) {
+            metrics.filter { !it.category.isFixedBill }
+        } else {
+            metrics
+        }
+
         var totalTarget = 0L
         var totalCurrent = 0L
-        for (m in metrics) {
+        for (m in eligible) {
             totalTarget += m.targetFor(timeframe).coerceAtLeast(0L)
             totalCurrent += m.valueFor(timeframe)
         }
@@ -334,13 +433,14 @@ object BudgetMath {
                 mode = mode,
                 totalTargetCents = 0L,
                 totalCurrentCents = totalCurrent,
-                segments = emptyList()
+                segments = emptyList(),
+                paceMarkerFraction = paceFraction
             )
         }
 
-        val rawAmounts = ArrayList<Pair<CategoryMetrics, Long>>(metrics.size)
+        val rawAmounts = ArrayList<Pair<CategoryMetrics, Long>>(eligible.size)
         var sumRaw = 0L
-        for (m in metrics) {
+        for (m in eligible) {
             val amount = if (mode == AppMode.BUDGET) {
                 m.valueFor(timeframe).coerceAtLeast(0L)
             } else {
@@ -370,7 +470,8 @@ object BudgetMath {
             mode = mode,
             totalTargetCents = totalTarget,
             totalCurrentCents = totalCurrent,
-            segments = segments
+            segments = segments,
+            paceMarkerFraction = paceFraction
         )
     }
 

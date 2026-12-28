@@ -112,4 +112,37 @@ class BudgetCsvCodecTest {
         assertTrue(BudgetCsvCodec.decode("").isFailure)
         assertTrue(BudgetCsvCodec.decode("hello,world\n1,2").isFailure)
     }
+
+    @Test
+    fun fixedBillAndSortFilterFields_roundTripAndV1BackupsStillDecode() {
+        val v1Csv = """
+            SECTION,PROFILE,schema_version,monthly_budget_cap_dollars,week_reset_day,outer_timeframe,has_completed_onboarding,has_seen_tutorial
+            PROFILE,1,2000.00,1,WEEK,true,true
+            SECTION,CATEGORY,id,mode,name,icon_key,color_hex,input_period,weekly_dollars,monthly_dollars,savings_goal_mode,target_total_dollars,target_date,linked_savings_category_id,sort_order
+            CATEGORY,c1,BUDGET,Groceries,groceries,#34D399,WEEKLY,100.00,433.33,RECURRING,0.00,,,0
+        """.trimIndent()
+        val decodedV1 = BudgetCsvCodec.decode(v1Csv).getOrThrow()
+        assertEquals(1, decodedV1.categories.size)
+        assertEquals(false, decodedV1.categories.single().isFixedBill)
+        assertEquals(com.budgetcircles.app.model.CategorySortOption.CUSTOM, decodedV1.categorySortOption)
+
+        val v2Data = BudgetCirclesStoreData(
+            monthlyBudgetCapCents = 3000_00L,
+            categorySortOption = com.budgetcircles.app.model.CategorySortOption.HIGH_TO_LOW,
+            categoryBillFilter = com.budgetcircles.app.model.CategoryBillFilter.FLEXIBLE,
+            categories = listOf(
+                BudgetCategory(
+                    id = "rent", name = "Rent", iconKey = "home", colorArgb = 0xFF38BDF8L,
+                    mode = AppMode.BUDGET, monthlyAmountCents = 1950_00L, weeklyAmountCents = 450_00L,
+                    isFixedBill = true, autoDeductDayOfMonth = 1, lastAutoDeductYearMonth = "2026-12"
+                )
+            )
+        )
+        val decodedV2 = BudgetCsvCodec.decode(BudgetCsvCodec.encode(v2Data)).getOrThrow()
+        assertEquals(com.budgetcircles.app.model.CategorySortOption.HIGH_TO_LOW, decodedV2.categorySortOption)
+        assertEquals(com.budgetcircles.app.model.CategoryBillFilter.FLEXIBLE, decodedV2.categoryBillFilter)
+        assertEquals(true, decodedV2.categories.single().isFixedBill)
+        assertEquals(1, decodedV2.categories.single().autoDeductDayOfMonth)
+        assertEquals("2026-12", decodedV2.categories.single().lastAutoDeductYearMonth)
+    }
 }

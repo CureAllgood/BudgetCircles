@@ -3,6 +3,8 @@ package com.budgetcircles.app.data
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
 import com.budgetcircles.app.model.BudgetCirclesStoreData
+import com.budgetcircles.app.model.CategoryBillFilter
+import com.budgetcircles.app.model.CategorySortOption
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.Timeframe
 import kotlinx.coroutines.CoroutineDispatcher
@@ -16,6 +18,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 import java.util.UUID
 
 interface BudgetDataStore {
@@ -71,32 +76,96 @@ data class RecordedEntryResult(
 
 class BudgetRepository(
     private val dataStore: BudgetDataStore,
-    private val starterFactory: () -> BudgetCirclesStoreData = { StarterData.create() }
+    private val starterFactory: () -> BudgetCirclesStoreData = { StarterData.create() },
+    private val onDataPersisted: () -> Unit = {}
 ) {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(BudgetCirclesStoreData())
     val state: StateFlow<BudgetCirclesStoreData> = _state.asStateFlow()
 
-    suspend fun initialize() {
+    suspend fun initialize(
+        today: LocalDate = LocalDate.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ) {
         mutex.withLock {
             val loaded = dataStore.load()
             if (loaded != null) {
-                // Backwards-compatibility: if an existing saved file already has categories
-                // from an older build without onboarding flags, treat onboarding as completed.
                 val migrated = if (!loaded.hasCompletedOnboarding && loaded.categories.isNotEmpty()) {
                     loaded.copy(hasCompletedOnboarding = true)
                 } else {
                     loaded
                 }
-                _state.value = migrated
+                val (afterBills, didAutoDeduct) = applyAutoDeductBills(migrated, today, zoneId)
+                _state.value = afterBills
+                if (didAutoDeduct || afterBills != loaded) {
+                    dataStore.save(afterBills)
+                    onDataPersisted()
+                }
             } else {
-                // Fresh first launch -> enter onboarding to build the budget & view tutorial.
                 _state.value = BudgetCirclesStoreData(
                     hasCompletedOnboarding = false,
                     hasSeenTutorial = false
                 )
             }
         }
+    }
+
+    /**
+     * Checks any Fixed Monthly Bill categories with an autoDeductDayOfMonth set.
+     * If today is on or past that day in the current month and the bill has not yet been
+     * auto-deducted for this YYYY-MM, automatically creates the monthly bill transaction once.
+     */
+    internal fun applyAutoDeductBills(
+        data: BudgetCirclesStoreData,
+        today: LocalDate,
+        zoneId: ZoneId
+    ): Pair<BudgetCirclesStoreData, Boolean> {
+        val currentYm = YearMonth.from(today)
+        val currentYmStr = currentYm.toString()
+        val monthLength = currentYm.lengthOfMonth()
+
+        var changed = false
+        val newTransactions = mutableListOf<CircleTransaction>()
+        val updatedCategories = data.categories.map { cat ->
+            val dueDayRaw = cat.autoDeductDayOfMonth
+            if (cat.mode == AppMode.BUDGET &&
+                cat.isFixedBill &&
+                dueDayRaw != null &&
+                cat.monthlyAmountCents > 0L &&
+                cat.lastAutoDeductYearMonth != currentYmStr
+            ) {
+                val effectiveDueDay = dueDayRaw.coerceIn(1, monthLength)
+                if (today.dayOfMonth >= effectiveDueDay) {
+                    val dueDate = LocalDate.of(today.year, today.month, effectiveDueDay)
+                    val dueMillis = dueDate.atTime(9, 0).atZone(zoneId).toInstant().toEpochMilli()
+                    newTransactions.add(
+                        CircleTransaction(
+                            id = "auto_bill_${cat.id}_$currentYmStr",
+                            categoryId = cat.id,
+                            mode = AppMode.BUDGET,
+                            amountCents = cat.monthlyAmountCents,
+                            isAddition = false,
+                            note = "Auto monthly bill",
+                            timestampEpochMillis = dueMillis
+                        )
+                    )
+                    changed = true
+                    cat.copy(lastAutoDeductYearMonth = currentYmStr)
+                } else {
+                    cat
+                }
+            } else {
+                cat
+            }
+        }
+
+        if (!changed) return data to false
+        val mergedTxs = (newTransactions + data.transactions)
+            .sortedByDescending { it.timestampEpochMillis }
+        return data.copy(
+            categories = updatedCategories,
+            transactions = mergedTxs
+        ) to true
     }
 
     suspend fun completeOnboarding(
@@ -133,15 +202,11 @@ class BudgetRepository(
     }
 
     suspend fun markTutorialCompleted() {
-        mutateAndPersist { current ->
-            current.copy(hasSeenTutorial = true)
-        }
+        mutateAndPersist { current -> current.copy(hasSeenTutorial = true) }
     }
 
     suspend fun reopenTutorial() {
-        mutateAndPersist { current ->
-            current.copy(hasSeenTutorial = false)
-        }
+        mutateAndPersist { current -> current.copy(hasSeenTutorial = false) }
     }
 
     suspend fun updateBudgetProfile(
@@ -156,6 +221,37 @@ class BudgetRepository(
         }
     }
 
+    suspend fun setSortAndFilter(
+        sortOption: CategorySortOption,
+        billFilter: CategoryBillFilter
+    ) {
+        mutateAndPersist { current ->
+            current.copy(
+                categorySortOption = sortOption,
+                categoryBillFilter = billFilter
+            )
+        }
+    }
+
+    suspend fun reorderCategories(mode: AppMode, orderedIds: List<String>) {
+        if (orderedIds.isEmpty()) return
+        mutateAndPersist { current ->
+            val orderIndex = orderedIds.withIndex().associate { (idx, id) -> id to idx }
+            val updated = current.categories.map { cat ->
+                if (cat.mode == mode) {
+                    val newIdx = orderIndex[cat.id]
+                    if (newIdx != null) cat.copy(sortOrder = newIdx) else cat
+                } else {
+                    cat
+                }
+            }
+            current.copy(
+                categories = updated,
+                categorySortOption = CategorySortOption.CUSTOM
+            )
+        }
+    }
+
     suspend fun importData(imported: BudgetCirclesStoreData) {
         mutateAndPersist {
             imported.copy(
@@ -166,9 +262,7 @@ class BudgetRepository(
     }
 
     suspend fun setOuterTimeframe(timeframe: Timeframe) {
-        mutateAndPersist { current ->
-            current.copy(outerTimeframe = timeframe)
-        }
+        mutateAndPersist { current -> current.copy(outerTimeframe = timeframe) }
     }
 
     suspend fun recordEntry(
@@ -235,11 +329,53 @@ class BudgetRepository(
                 add(primaryTx)
                 if (linkedTx != null) add(linkedTx)
                 addAll(current.transactions)
-            }
+            }.sortedByDescending { it.timestampEpochMillis }
+
             current.copy(transactions = newTransactions)
         }
 
         return result
+    }
+
+    /**
+     * Edits an existing transaction (amount, category, sign, note, and/or timestamp).
+     * If paired with an auto-linked savings transfer, synchronizes amount, note, and timestamp cleanly.
+     */
+    suspend fun updateTransaction(
+        transactionId: String,
+        newCategoryId: String,
+        newAmountCents: Long,
+        newIsAddition: Boolean,
+        newNote: String,
+        newTimestampEpochMillis: Long
+    ) {
+        if (newAmountCents <= 0L) return
+        mutateAndPersist { current ->
+            val existing = current.transactions.find { it.id == transactionId }
+                ?: return@mutateAndPersist current
+            val trimmedNote = newNote.trim()
+            val pairedId = existing.linkedTransactionId
+
+            val updatedList = current.transactions.map { tx ->
+                when (tx.id) {
+                    transactionId -> tx.copy(
+                        categoryId = newCategoryId,
+                        amountCents = newAmountCents,
+                        isAddition = newIsAddition,
+                        note = trimmedNote,
+                        timestampEpochMillis = newTimestampEpochMillis
+                    )
+                    pairedId -> tx.copy(
+                        amountCents = newAmountCents,
+                        note = trimmedNote.ifEmpty { tx.note },
+                        timestampEpochMillis = newTimestampEpochMillis
+                    )
+                    else -> tx
+                }
+            }.sortedByDescending { it.timestampEpochMillis }
+
+            current.copy(transactions = updatedList)
+        }
     }
 
     suspend fun deleteTransaction(transactionId: String): List<CircleTransaction> {
@@ -308,6 +444,7 @@ class BudgetRepository(
             val updated = transform(_state.value)
             _state.value = updated
             dataStore.save(updated)
+            onDataPersisted()
         }
     }
 }

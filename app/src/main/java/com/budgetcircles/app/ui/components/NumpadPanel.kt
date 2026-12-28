@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +84,7 @@ fun NumpadPanel(
     categories: List<BudgetCategory>,
     selectedCategory: BudgetCategory?,
     linkedSavingsCategory: BudgetCategory?,
+    recentNotes: List<String>,
     amountCents: Long,
     isAddition: Boolean,
     note: String,
@@ -117,6 +119,7 @@ fun NumpadPanel(
             selectedCategory = selectedCategory,
             categoryAccent = categoryAccent,
             note = note,
+            recentNotes = recentNotes,
             showBackButton = showBackButton,
             canPickCategory = categories.isNotEmpty(),
             onBack = {
@@ -254,6 +257,7 @@ private fun CategoryAndNoteHeader(
     selectedCategory: BudgetCategory?,
     categoryAccent: Color,
     note: String,
+    recentNotes: List<String>,
     showBackButton: Boolean,
     canPickCategory: Boolean,
     onBack: () -> Unit,
@@ -377,6 +381,39 @@ private fun CategoryAndNoteHeader(
             ),
             modifier = Modifier.fillMaxWidth()
         )
+
+        if (recentNotes.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(recentNotes, key = { it }) { suggestion ->
+                    val isSelected = note.equals(suggestion, ignoreCase = true)
+                    Surface(
+                        onClick = {
+                            onNoteChanged(if (isSelected) "" else suggestion)
+                            onDoneKeyboard()
+                        },
+                        shape = CircleShape,
+                        color = if (isSelected) categoryAccent.copy(alpha = 0.28f) else BudgetPalette.CardGlass,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) categoryAccent else Color.White.copy(alpha = 0.14f)
+                        )
+                    ) {
+                        Text(
+                            text = suggestion,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) BudgetPalette.TextPrimary else BudgetPalette.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

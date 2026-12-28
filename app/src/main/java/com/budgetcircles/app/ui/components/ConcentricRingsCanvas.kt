@@ -47,7 +47,9 @@ import com.budgetcircles.app.domain.RingSummary
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.Timeframe
 import com.budgetcircles.app.ui.theme.BudgetPalette
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * High-performance multi-colored concentric budget/savings circles.
@@ -164,6 +166,29 @@ fun ConcentricBudgetCircles(
                 trackAlpha = 0.11f + 0.03f * exp,
                 segmentGapDegrees = 2.6f + 1.2f * exp
             )
+
+            // Crisp "Today" pace marker tick on both rings (fades out cleanly when shrunk to tiny top-left)
+            val tickAlpha = (1f - exp * 2.0f).coerceIn(0f, 1f)
+            if (tickAlpha > 0.02f) {
+                if (outerRing.totalTargetCents > 0L) {
+                    drawPaceMarkerTick(
+                        center = center,
+                        radius = outerRadius,
+                        strokeWidth = outerStroke,
+                        fraction = outerRing.paceMarkerFraction,
+                        alpha = tickAlpha
+                    )
+                }
+                if (innerRing.totalTargetCents > 0L) {
+                    drawPaceMarkerTick(
+                        center = center,
+                        radius = innerRadius,
+                        strokeWidth = innerStroke,
+                        fraction = innerRing.paceMarkerFraction,
+                        alpha = tickAlpha * 0.85f
+                    )
+                }
+            }
         }
 
         CenterRingReadout(
@@ -233,6 +258,38 @@ private fun DrawScope.drawSegmentedRing(
         }
         currentAngle += rawSweep
     }
+}
+
+private fun DrawScope.drawPaceMarkerTick(
+    center: Offset,
+    radius: Float,
+    strokeWidth: Float,
+    fraction: Float,
+    alpha: Float
+) {
+    val angleRad = Math.toRadians((-90.0 + fraction.coerceIn(0f, 1f) * 360.0))
+    val cosA = cos(angleRad).toFloat()
+    val sinA = sin(angleRad).toFloat()
+    val overhang = strokeWidth * 0.22f
+    val innerR = (radius - strokeWidth / 2f - overhang).coerceAtLeast(0f)
+    val outerR = radius + strokeWidth / 2f + overhang
+    val start = Offset(center.x + innerR * cosA, center.y + innerR * sinA)
+    val end = Offset(center.x + outerR * cosA, center.y + outerR * sinA)
+
+    drawLine(
+        color = Color.Black.copy(alpha = 0.55f * alpha),
+        start = start,
+        end = end,
+        strokeWidth = 6.5f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = Color.White.copy(alpha = 0.95f * alpha),
+        start = start,
+        end = end,
+        strokeWidth = 3.2f,
+        cap = StrokeCap.Round
+    )
 }
 
 @Composable

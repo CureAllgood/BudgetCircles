@@ -4,6 +4,8 @@ import com.budgetcircles.app.model.AmountInputPeriod
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
 import com.budgetcircles.app.model.BudgetCirclesStoreData
+import com.budgetcircles.app.model.CategoryBillFilter
+import com.budgetcircles.app.model.CategorySortOption
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.SavingsGoalMode
 import com.budgetcircles.app.model.Timeframe
@@ -14,14 +16,11 @@ import kotlin.math.roundToLong
 
 /**
  * Lossless, human-readable, RFC 4180 comma-delimited (.csv) encoder/decoder for Budget Circles.
- *
- * Uses a single self-contained CSV file with typed record rows (PROFILE, CATEGORY, TRANSACTION)
- * and descriptive section headers so backups open cleanly in Google Sheets / Excel while
- * preserving 100% of app settings, categories, target dates, links, and transaction history.
+ * Backward-compatible with v1 CSV exports (new trailing columns default safely when absent).
  */
 object BudgetCsvCodec {
 
-    private const val SCHEMA_VERSION = 1
+    private const val SCHEMA_VERSION = 2
 
     fun encode(data: BudgetCirclesStoreData): String {
         val sb = StringBuilder(2048)
@@ -36,7 +35,9 @@ object BudgetCsvCodec {
                 "week_reset_day",
                 "outer_timeframe",
                 "has_completed_onboarding",
-                "has_seen_tutorial"
+                "has_seen_tutorial",
+                "category_sort_option",
+                "category_bill_filter"
             )
         )
         sb.appendLine(
@@ -47,7 +48,9 @@ object BudgetCsvCodec {
                 data.weekResetDayOfWeek.toString(),
                 data.outerTimeframe.name,
                 data.hasCompletedOnboarding.toString(),
-                data.hasSeenTutorial.toString()
+                data.hasSeenTutorial.toString(),
+                data.categorySortOption.name,
+                data.categoryBillFilter.name
             )
         )
         sb.appendLine()
@@ -69,7 +72,10 @@ object BudgetCsvCodec {
                 "target_total_dollars",
                 "target_date",
                 "linked_savings_category_id",
-                "sort_order"
+                "sort_order",
+                "is_fixed_bill",
+                "auto_deduct_day",
+                "last_auto_deduct_ym"
             )
         )
         data.categories
@@ -91,7 +97,10 @@ object BudgetCsvCodec {
                         centsToDecimalString(cat.targetTotalCents),
                         targetDateStr,
                         cat.linkedSavingsCategoryId ?: "",
-                        cat.sortOrder.toString()
+                        cat.sortOrder.toString(),
+                        cat.isFixedBill.toString(),
+                        cat.autoDeductDayOfMonth?.toString() ?: "",
+                        cat.lastAutoDeductYearMonth ?: ""
                     )
                 )
             }
@@ -148,6 +157,8 @@ object BudgetCsvCodec {
         var outerTimeframe = Timeframe.WEEK
         var hasCompletedOnboarding = true
         var hasSeenTutorial = true
+        var categorySortOption = CategorySortOption.CUSTOM
+        var categoryBillFilter = CategoryBillFilter.ALL
 
         val categories = mutableListOf<BudgetCategory>()
         val transactions = mutableListOf<CircleTransaction>()
@@ -163,12 +174,13 @@ object BudgetCsvCodec {
             when (recordType) {
                 "PROFILE" -> {
                     sawRecognizedRecord = true
-                    // fields: [PROFILE, schema_version, monthly_cap, week_reset_day, outer_timeframe, onboarded, seen_tutorial]
                     monthlyCapCents = parseDecimalDollarsToCents(fields.getOrNull(2))
                     weekResetDay = (fields.getOrNull(3)?.trim()?.toIntOrNull() ?: 1).coerceIn(1, 7)
                     outerTimeframe = parseEnumOrDefault(fields.getOrNull(4), Timeframe.WEEK)
                     hasCompletedOnboarding = fields.getOrNull(5)?.trim()?.toBooleanStrictOrNull() ?: true
                     hasSeenTutorial = fields.getOrNull(6)?.trim()?.toBooleanStrictOrNull() ?: true
+                    categorySortOption = parseEnumOrDefault(fields.getOrNull(7), CategorySortOption.CUSTOM)
+                    categoryBillFilter = parseEnumOrDefault(fields.getOrNull(8), CategoryBillFilter.ALL)
                 }
 
                 "CATEGORY" -> {
@@ -192,6 +204,9 @@ object BudgetCsvCodec {
                     }
                     val linkedSavingsId = fields.getOrNull(12)?.trim()?.takeIf { it.isNotEmpty() }
                     val sortOrder = fields.getOrNull(13)?.trim()?.toIntOrNull() ?: categories.size
+                    val isFixedBill = fields.getOrNull(14)?.trim()?.toBooleanStrictOrNull() ?: false
+                    val autoDeductDay = fields.getOrNull(15)?.trim()?.toIntOrNull()?.coerceIn(1, 31)
+                    val lastAutoDeductYm = fields.getOrNull(16)?.trim()?.takeIf { it.isNotEmpty() }
 
                     categories.add(
                         BudgetCategory(
@@ -207,7 +222,10 @@ object BudgetCsvCodec {
                             targetTotalCents = targetTotalCents,
                             targetDateEpochDay = targetDateEpochDay,
                             linkedSavingsCategoryId = linkedSavingsId,
-                            sortOrder = sortOrder
+                            sortOrder = sortOrder,
+                            isFixedBill = isFixedBill,
+                            autoDeductDayOfMonth = if (isFixedBill) autoDeductDay else null,
+                            lastAutoDeductYearMonth = if (isFixedBill) lastAutoDeductYm else null
                         )
                     )
                 }
@@ -265,7 +283,9 @@ object BudgetCsvCodec {
             monthlyBudgetCapCents = monthlyCapCents,
             weekResetDayOfWeek = weekResetDay,
             hasCompletedOnboarding = hasCompletedOnboarding || categories.isNotEmpty(),
-            hasSeenTutorial = hasSeenTutorial
+            hasSeenTutorial = hasSeenTutorial,
+            categorySortOption = categorySortOption,
+            categoryBillFilter = categoryBillFilter
         )
     }
 
@@ -287,10 +307,6 @@ object BudgetCsvCodec {
         }
     }
 
-    /**
-     * Full RFC 4180 CSV parser supporting quoted fields, escaped quotes (""),
-     * embedded commas, embedded newlines, and both CRLF and LF line endings.
-     */
     internal fun parseCsvRecords(input: String): List<List<String>> {
         val records = mutableListOf<List<String>>()
         var currentRecord = mutableListOf<String>()
@@ -319,13 +335,6 @@ object BudgetCsvCodec {
                     ',' -> {
                         currentRecord.add(field.toString())
                         field.setLength(0)
-                    }
-                    '\r' -> {
-                        if (i + 1 < len && input[i + 1] == '\n') i++
-                        currentRecord.add(field.toString())
-                        field.setLength(0)
-                        records.add(currentRecord)
-                        currentRecord = mutableListOf()
                     }
                     '\n' -> {
                         currentRecord.add(field.toString())

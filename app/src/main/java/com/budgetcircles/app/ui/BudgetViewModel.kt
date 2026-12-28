@@ -12,6 +12,8 @@ import com.budgetcircles.app.domain.RingSummary
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
 import com.budgetcircles.app.model.BudgetCirclesStoreData
+import com.budgetcircles.app.model.CategoryBillFilter
+import com.budgetcircles.app.model.CategorySortOption
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.Timeframe
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +81,10 @@ data class DashboardUiState(
     val innerRing: RingSummary = RingSummary(Timeframe.MONTH, AppMode.BUDGET, 0L, 0L, emptyList()),
     val dailySafeToSpendCents: Long = 0L,
     val activeMetrics: List<CategoryMetrics> = emptyList(),
-    val selectedCategoryId: String? = null
+    val totalUnfilteredCount: Int = 0,
+    val selectedCategoryId: String? = null,
+    val sortOption: CategorySortOption = CategorySortOption.CUSTOM,
+    val billFilter: CategoryBillFilter = CategoryBillFilter.ALL
 )
 
 @Immutable
@@ -88,6 +93,7 @@ data class NumpadUiState(
     val categories: List<BudgetCategory> = emptyList(),
     val selectedCategory: BudgetCategory? = null,
     val linkedSavingsForSelected: BudgetCategory? = null,
+    val recentNotes: List<String> = emptyList(),
     val amountCents: Long = 0L,
     val isAddition: Boolean = false,
     val note: String = ""
@@ -120,16 +126,21 @@ private data class ComputedStoreSnapshot(
     val monthlyBudgetCapCents: Long = 0L,
     val weekResetDayOfWeek: Int = 1,
     val allocatedMonthlyCents: Long = 0L,
+    val sortOption: CategorySortOption = CategorySortOption.CUSTOM,
+    val billFilter: CategoryBillFilter = CategoryBillFilter.ALL,
     val budgetCategories: List<BudgetCategory> = emptyList(),
     val savingsCategories: List<BudgetCategory> = emptyList(),
-    val budgetMetrics: List<CategoryMetrics> = emptyList(),
-    val savingsMetrics: List<CategoryMetrics> = emptyList(),
+    val budgetMetricsAll: List<CategoryMetrics> = emptyList(),
+    val budgetMetricsDisplay: List<CategoryMetrics> = emptyList(),
+    val savingsMetricsAll: List<CategoryMetrics> = emptyList(),
+    val savingsMetricsDisplay: List<CategoryMetrics> = emptyList(),
     val budgetWeekRing: RingSummary = RingSummary(Timeframe.WEEK, AppMode.BUDGET, 0L, 0L, emptyList()),
     val budgetMonthRing: RingSummary = RingSummary(Timeframe.MONTH, AppMode.BUDGET, 0L, 0L, emptyList()),
     val savingsWeekRing: RingSummary = RingSummary(Timeframe.WEEK, AppMode.SAVINGS, 0L, 0L, emptyList()),
     val savingsMonthRing: RingSummary = RingSummary(Timeframe.MONTH, AppMode.SAVINGS, 0L, 0L, emptyList()),
     val budgetWeekDailySafe: Long = 0L,
-    val budgetMonthDailySafe: Long = 0L
+    val budgetMonthDailySafe: Long = 0L,
+    val recentNotesByCategoryId: Map<String, List<String>> = emptyMap()
 )
 
 private data class NavInteractionState(
@@ -160,10 +171,6 @@ class BudgetViewModel(
     private val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
     private val headerDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")
 
-    /**
-     * Heavy metrics & ring geometry are computed off the main thread ONLY when store data mutates.
-     * Typing digits, typing notes, expanding the drawer, or toggling modes do ZERO recomputation.
-     */
     private val computedStore: StateFlow<ComputedStoreSnapshot> = repository.state
         .map { store ->
             val budgetCats = store.categories
@@ -192,10 +199,85 @@ class BudgetViewModel(
                 weekResetDayOfWeek = store.weekResetDayOfWeek
             )
 
-            val budgetWeekRing = BudgetMath.buildRingSummary(budgetMetrics, Timeframe.WEEK, AppMode.BUDGET)
-            val budgetMonthRing = BudgetMath.buildRingSummary(budgetMetrics, Timeframe.MONTH, AppMode.BUDGET)
-            val savingsWeekRing = BudgetMath.buildRingSummary(savingsMetrics, Timeframe.WEEK, AppMode.SAVINGS)
-            val savingsMonthRing = BudgetMath.buildRingSummary(savingsMetrics, Timeframe.MONTH, AppMode.SAVINGS)
+            val budgetDisplay = BudgetMath.applyFilterAndSort(
+                metrics = budgetMetrics,
+                mode = AppMode.BUDGET,
+                outerTimeframe = store.outerTimeframe,
+                billFilter = store.categoryBillFilter,
+                sortOption = store.categorySortOption
+            )
+            val savingsDisplay = BudgetMath.applyFilterAndSort(
+                metrics = savingsMetrics,
+                mode = AppMode.SAVINGS,
+                outerTimeframe = store.outerTimeframe,
+                billFilter = CategoryBillFilter.ALL,
+                sortOption = store.categorySortOption
+            )
+
+            // Weekly ring automatically excludes Fixed Monthly Bills unless user explicitly filters to Fixed Only
+            val excludeFixedOnWeek = store.categoryBillFilter != CategoryBillFilter.FIXED
+            val weekRingSource = when (store.categoryBillFilter) {
+                CategoryBillFilter.FIXED -> budgetMetrics.filter { it.category.isFixedBill }
+                else -> budgetMetrics
+            }
+            val monthRingSource = when (store.categoryBillFilter) {
+                CategoryBillFilter.ALL -> budgetMetrics
+                CategoryBillFilter.FLEXIBLE -> budgetMetrics.filter { !it.category.isFixedBill }
+                CategoryBillFilter.FIXED -> budgetMetrics.filter { it.category.isFixedBill }
+            }
+
+            val budgetWeekRing = BudgetMath.buildRingSummary(
+                metrics = weekRingSource,
+                timeframe = Timeframe.WEEK,
+                mode = AppMode.BUDGET,
+                today = today,
+                weekResetDayOfWeek = store.weekResetDayOfWeek,
+                excludeFixedBills = excludeFixedOnWeek
+            )
+            val budgetMonthRing = BudgetMath.buildRingSummary(
+                metrics = monthRingSource,
+                timeframe = Timeframe.MONTH,
+                mode = AppMode.BUDGET,
+                today = today,
+                weekResetDayOfWeek = store.weekResetDayOfWeek,
+                excludeFixedBills = false
+            )
+            val savingsWeekRing = BudgetMath.buildRingSummary(
+                metrics = savingsMetrics,
+                timeframe = Timeframe.WEEK,
+                mode = AppMode.SAVINGS,
+                today = today,
+                weekResetDayOfWeek = store.weekResetDayOfWeek
+            )
+            val savingsMonthRing = BudgetMath.buildRingSummary(
+                metrics = savingsMetrics,
+                timeframe = Timeframe.MONTH,
+                mode = AppMode.SAVINGS,
+                today = today,
+                weekResetDayOfWeek = store.weekResetDayOfWeek
+            )
+
+            // Daily safe-to-spend excludes Fixed Monthly Bills so Rent/Utilities never distort daily pace
+            val flexibleMonthRemaining = budgetMetrics
+                .filter { !it.category.isFixedBill }
+                .sumOf { it.monthValueCents }
+            val flexibleWeekRemaining = budgetMetrics
+                .filter { !it.category.isFixedBill }
+                .sumOf { it.weekValueCents }
+            val safeWeekBase = if (store.categoryBillFilter == CategoryBillFilter.FIXED) {
+                budgetWeekRing.totalCurrentCents
+            } else {
+                flexibleWeekRemaining
+            }
+            val safeMonthBase = if (store.categoryBillFilter == CategoryBillFilter.FIXED) {
+                budgetMonthRing.totalCurrentCents
+            } else {
+                flexibleMonthRemaining
+            }
+
+            val recentNotesMap = store.categories.associate { cat ->
+                cat.id to BudgetMath.recentNotesForCategory(store.transactions, cat.id, limit = 4)
+            }
 
             ComputedStoreSnapshot(
                 hasCompletedOnboarding = store.hasCompletedOnboarding,
@@ -204,20 +286,25 @@ class BudgetViewModel(
                 monthlyBudgetCapCents = store.monthlyBudgetCapCents,
                 weekResetDayOfWeek = store.weekResetDayOfWeek,
                 allocatedMonthlyCents = BudgetMath.totalAllocatedMonthlyCents(budgetMetrics, savingsMetrics),
+                sortOption = store.categorySortOption,
+                billFilter = store.categoryBillFilter,
                 budgetCategories = budgetCats,
                 savingsCategories = savingsCats,
-                budgetMetrics = budgetMetrics,
-                savingsMetrics = savingsMetrics,
+                budgetMetricsAll = budgetMetrics,
+                budgetMetricsDisplay = budgetDisplay,
+                savingsMetricsAll = savingsMetrics,
+                savingsMetricsDisplay = savingsDisplay,
                 budgetWeekRing = budgetWeekRing,
                 budgetMonthRing = budgetMonthRing,
                 savingsWeekRing = savingsWeekRing,
                 savingsMonthRing = savingsMonthRing,
                 budgetWeekDailySafe = BudgetMath.dailySafeToSpendCents(
-                    budgetWeekRing.totalCurrentCents, Timeframe.WEEK, today, store.weekResetDayOfWeek
+                    safeWeekBase, Timeframe.WEEK, today, store.weekResetDayOfWeek
                 ),
                 budgetMonthDailySafe = BudgetMath.dailySafeToSpendCents(
-                    budgetMonthRing.totalCurrentCents, Timeframe.MONTH, today, store.weekResetDayOfWeek
-                )
+                    safeMonthBase, Timeframe.MONTH, today, store.weekResetDayOfWeek
+                ),
+                recentNotesByCategoryId = recentNotesMap
             )
         }
         .flowOn(Dispatchers.Default)
@@ -265,14 +352,14 @@ class BudgetViewModel(
             outerRing = outerRing,
             innerRing = innerRing,
             dailySafeToSpendCents = if (!isBudget) 0L else if (outerIsWeek) store.budgetWeekDailySafe else store.budgetMonthDailySafe,
-            activeMetrics = if (isBudget) store.budgetMetrics else store.savingsMetrics,
-            selectedCategoryId = resolvedSelectedId
+            activeMetrics = if (isBudget) store.budgetMetricsDisplay else store.savingsMetricsDisplay,
+            totalUnfilteredCount = if (isBudget) store.budgetMetricsAll.size else store.savingsMetricsAll.size,
+            selectedCategoryId = resolvedSelectedId,
+            sortOption = store.sortOption,
+            billFilter = if (isBudget) store.billFilter else CategoryBillFilter.ALL
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), DashboardUiState())
 
-    /**
-     * Isolated numpad state: tapping digits or typing a note ONLY triggers recomposition inside NumpadPanel.
-     */
     val numpadState: StateFlow<NumpadUiState> = combine(
         computedStore,
         navState,
@@ -287,22 +374,21 @@ class BudgetViewModel(
         } else {
             null
         }
+        val recentNotes = selectedCat?.let { store.recentNotesByCategoryId[it.id] }.orEmpty()
+
         NumpadUiState(
             activeMode = nav.activeMode,
             categories = activeCats,
             selectedCategory = selectedCat,
             linkedSavingsForSelected = linkedSavings,
+            recentNotes = recentNotes,
             amountCents = input.cents,
             isAddition = input.isAddition,
             note = input.note
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), NumpadUiState())
 
-    /**
-     * History list & date formatting computed on Dispatchers.Default ONLY when History is active.
-     */
     val historyState: StateFlow<HistoryUiState> = combine(repository.state, navState) { store, nav ->
-        val isBudget = nav.activeMode == AppMode.BUDGET
         val activeCats = store.categories
             .filter { it.mode == nav.activeMode }
             .sortedBy { it.sortOrder }
@@ -368,8 +454,8 @@ class BudgetViewModel(
             monthlyBudgetCapCents = store.monthlyBudgetCapCents,
             allocatedMonthlyCents = store.allocatedMonthlyCents,
             weekResetDayOfWeek = store.weekResetDayOfWeek,
-            allBudgetMetrics = store.budgetMetrics,
-            allSavingsMetrics = store.savingsMetrics,
+            allBudgetMetrics = store.budgetMetricsAll,
+            allSavingsMetrics = store.savingsMetricsAll,
             savingsCategories = store.savingsCategories
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), SettingsUiState())
@@ -441,6 +527,18 @@ class BudgetViewModel(
             navState.update {
                 it.copy(snackbarNotice = SnackbarNotice(message = "Budget settings updated"))
             }
+        }
+    }
+
+    fun setSortAndFilter(sortOption: CategorySortOption, billFilter: CategoryBillFilter) {
+        viewModelScope.launch {
+            repository.setSortAndFilter(sortOption, billFilter)
+        }
+    }
+
+    fun reorderCategories(mode: AppMode, orderedIds: List<String>) {
+        viewModelScope.launch {
+            repository.reorderCategories(mode, orderedIds)
         }
     }
 
@@ -630,6 +728,29 @@ class BudgetViewModel(
                         snackbarNotice = SnackbarNotice(message = msg, canUndoDelete = false)
                     )
                 }
+            }
+        }
+    }
+
+    fun updateTransaction(
+        transactionId: String,
+        categoryId: String,
+        amountCents: Long,
+        isAddition: Boolean,
+        note: String,
+        timestampEpochMillis: Long
+    ) {
+        viewModelScope.launch {
+            repository.updateTransaction(
+                transactionId = transactionId,
+                newCategoryId = categoryId,
+                newAmountCents = amountCents,
+                newIsAddition = isAddition,
+                newNote = note,
+                newTimestampEpochMillis = timestampEpochMillis
+            )
+            navState.update {
+                it.copy(snackbarNotice = SnackbarNotice(message = "Entry updated"))
             }
         }
     }

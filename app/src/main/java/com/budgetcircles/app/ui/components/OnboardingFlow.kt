@@ -1123,7 +1123,8 @@ fun OnboardingFlow(
                                             mode = AppMode.BUDGET,
                                             inputPeriod = AmountInputPeriod.MONTHLY,
                                             weeklyAmountCents = BudgetMath.weeklyFromMonthly(fixedBillsCents),
-                                            monthlyAmountCents = fixedBillsCents
+                                            monthlyAmountCents = fixedBillsCents,
+                                            isFixedBill = true
                                         )
                                     )
                                 }

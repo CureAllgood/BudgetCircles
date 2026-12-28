@@ -505,7 +505,10 @@ private fun DashboardHost(
         innerRing = dash.innerRing,
         dailySafeToSpendCents = dash.dailySafeToSpendCents,
         metrics = dash.activeMetrics,
+        totalUnfilteredCount = dash.totalUnfilteredCount,
         selectedCategoryId = dash.selectedCategoryId,
+        sortOption = dash.sortOption,
+        billFilter = dash.billFilter,
         isExpanded = dash.isCategoryListExpanded,
         isDualPaneFold = isDualPaneFold,
         onSwapRings = viewModel::swapOuterAndInnerCircles,
@@ -520,6 +523,7 @@ private fun DashboardHost(
         onCategoryClicked = { catId ->
             if (isDualPaneFold) viewModel.selectCategory(catId) else viewModel.openNumpad(catId)
         },
+        onSetSortAndFilter = viewModel::setSortAndFilter,
         onSwipeLeftToggleMode = viewModel::toggleMode,
         onSwipeRightOpenHistory = viewModel::openHistory,
         onOpenSettings = viewModel::openSettings
@@ -538,6 +542,7 @@ private fun NumpadHost(
         categories = numpad.categories,
         selectedCategory = numpad.selectedCategory,
         linkedSavingsCategory = numpad.linkedSavingsForSelected,
+        recentNotes = numpad.recentNotes,
         amountCents = numpad.amountCents,
         isAddition = numpad.isAddition,
         note = numpad.note,
@@ -563,6 +568,7 @@ private fun HistoryHost(viewModel: BudgetViewModel) {
         groups = history.groups,
         totalCount = history.totalCount,
         onSelectFilterCategory = viewModel::setHistoryCategoryFilter,
+        onUpdateTransaction = viewModel::updateTransaction,
         onDeleteTransaction = viewModel::deleteTransaction,
         onBack = viewModel::closeOverlay
     )
@@ -588,6 +594,7 @@ private fun SettingsHost(
         onReplayTutorial = viewModel::replayTutorial,
         onExportCsv = onExportCsv,
         onImportCsv = onImportCsv,
+        onReorderCategories = viewModel::reorderCategories,
         onSaveCategory = viewModel::saveCategory,
         onDeleteCategory = viewModel::deleteCategory,
         onBack = viewModel::closeOverlay,

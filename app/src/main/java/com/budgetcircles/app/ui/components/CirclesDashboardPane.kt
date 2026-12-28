@@ -31,21 +31,33 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowOutward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +81,8 @@ import com.budgetcircles.app.domain.BudgetMath
 import com.budgetcircles.app.domain.CategoryMetrics
 import com.budgetcircles.app.domain.RingSummary
 import com.budgetcircles.app.model.AppMode
+import com.budgetcircles.app.model.CategoryBillFilter
+import com.budgetcircles.app.model.CategorySortOption
 import com.budgetcircles.app.model.SavingsGoalMode
 import com.budgetcircles.app.model.Timeframe
 import com.budgetcircles.app.ui.CategoryIcons
@@ -79,13 +93,10 @@ import kotlin.math.roundToInt
 /**
  * Main Opening Screen pane (also the Left Half on Galaxy Z Fold 8 inner screen).
  *
- * Performance architecture:
- * - Uses a SINGLE float animation (expandProgress: 0f -> 1f) read strictly inside
- *   GPU graphicsLayer and lambda offset{} blocks — zero recompositions & zero relayouts
- *   at 120 FPS while swiping up/down.
- * - Pre-resolved linkedSavingsName & formattedTargetDate come from CategoryMetrics
- *   (zero HashMap/DateTimeFormatter work during composition).
+ * Includes a compact Filter Cone button hiding Sort (Custom, High-to-Low, Low-to-High, A-Z)
+ * and Fixed vs Flexible Bill filters, while keeping GPU-accelerated 120 FPS swipe-up motion.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CirclesDashboardPane(
     mode: AppMode,
@@ -94,13 +105,17 @@ fun CirclesDashboardPane(
     innerRing: RingSummary,
     dailySafeToSpendCents: Long,
     metrics: List<CategoryMetrics>,
+    totalUnfilteredCount: Int,
     selectedCategoryId: String?,
+    sortOption: CategorySortOption,
+    billFilter: CategoryBillFilter,
     isExpanded: Boolean,
     isDualPaneFold: Boolean,
     onSwapRings: () -> Unit,
     onCenterTapped: () -> Unit,
     onToggleExpanded: (Boolean) -> Unit,
     onCategoryClicked: (String) -> Unit,
+    onSetSortAndFilter: (CategorySortOption, CategoryBillFilter) -> Unit,
     onSwipeLeftToggleMode: () -> Unit,
     onSwipeRightOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -108,6 +123,10 @@ fun CirclesDashboardPane(
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    var showFilterSheet by remember { mutableStateOf(false) }
+
+    val hasActiveFilterOrSort = sortOption != CategorySortOption.CUSTOM ||
+        (mode == AppMode.BUDGET && billFilter != CategoryBillFilter.ALL)
 
     val expandProgressState = animateFloatAsState(
         targetValue = if (isExpanded) 1f else 0f,
@@ -192,7 +211,6 @@ fun CirclesDashboardPane(
         val collapsedListExtraDp = (56.dp + fullCircleSize + 18.dp) - expandedListTopDp
         val collapsedListExtraPx = with(density) { collapsedListExtraDp.toPx() }
 
-        // Top Bar
         DashboardTopBar(
             mode = mode,
             outerTimeframe = outerTimeframe,
@@ -209,7 +227,6 @@ fun CirclesDashboardPane(
                 .align(Alignment.TopCenter)
         )
 
-        // GPU-accelerated Concentric Circles: zero recomposition & zero relayout while morphing to top-left!
         ConcentricBudgetCircles(
             outerRing = outerRing,
             innerRing = innerRing,
@@ -238,7 +255,7 @@ fun CirclesDashboardPane(
                 }
         )
 
-        // Category List Section: lambda offset{} shifts cleanly during placement pass only (zero recomposition!)
+        // Category List Section
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -251,21 +268,28 @@ fun CirclesDashboardPane(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onToggleExpanded(!isExpanded) }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 val timeframeWord = if (outerTimeframe == Timeframe.WEEK) "week" else "month"
-                Text(
-                    text = if (mode == AppMode.BUDGET) "Categories" else "Savings Goals",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = BudgetPalette.TextSecondary
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                val accent = if (mode == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onToggleExpanded(!isExpanded) }
+                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                ) {
+                    val headerTitle = when {
+                        mode == AppMode.SAVINGS -> "Savings Goals"
+                        billFilter == CategoryBillFilter.FLEXIBLE -> "Flexible Budget"
+                        billFilter == CategoryBillFilter.FIXED -> "Fixed Bills"
+                        else -> "Categories"
+                    }
                     Text(
-                        text = if (mode == AppMode.BUDGET) "$ left for $timeframeWord" else "$ saved ($timeframeWord)",
+                        text = headerTitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = BudgetPalette.TextSecondary
                     )
@@ -274,18 +298,68 @@ fun CirclesDashboardPane(
                         imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
                         contentDescription = if (isExpanded) "Collapse category list" else "Expand category list",
                         tint = BudgetPalette.TextMuted,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (mode == AppMode.BUDGET) "$ left for $timeframeWord" else "$ saved ($timeframeWord)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = BudgetPalette.TextSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSwapRings() }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    // Filter Cone button (hides High-to-Low, Low-to-High, Fixed vs Flexible, Alphabetical)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (hasActiveFilterOrSort) accent.copy(alpha = 0.22f)
+                                else Color.White.copy(alpha = 0.08f)
+                            )
+                            .clickable { showFilterSheet = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FilterAlt,
+                            contentDescription = "Sort and filter categories",
+                            tint = if (hasActiveFilterOrSort) accent else BudgetPalette.TextSecondary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        if (hasActiveFilterOrSort) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
             if (metrics.isEmpty()) {
-                EmptyCategoriesCard(
-                    mode = mode,
-                    onOpenSettings = onOpenSettings
-                )
+                if (totalUnfilteredCount > 0 && mode == AppMode.BUDGET && billFilter != CategoryBillFilter.ALL) {
+                    EmptyFilteredCard(
+                        billFilter = billFilter,
+                        onClearFilter = { onSetSortAndFilter(sortOption, CategoryBillFilter.ALL) }
+                    )
+                } else {
+                    EmptyCategoriesCard(
+                        mode = mode,
+                        onOpenSettings = onOpenSettings
+                    )
+                }
             } else {
                 val listState = rememberLazyListState()
                 val sheetNestedScroll = remember(isExpanded, onToggleExpanded) {
@@ -333,6 +407,168 @@ fun CirclesDashboardPane(
                             outerTimeframe = outerTimeframe,
                             isSelected = isDualPaneFold && item.category.id == selectedCategoryId,
                             onClick = { onCategoryClicked(item.category.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFilterSheet) {
+        val accent = if (mode == AppMode.BUDGET) BudgetPalette.BudgetAccent else BudgetPalette.SavingsAccent
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = if (mode == AppMode.BUDGET) BudgetPalette.BudgetBgMid else BudgetPalette.SavingsBgMid
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Sort & Filter Categories",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = BudgetPalette.TextPrimary
+                    )
+                    if (hasActiveFilterOrSort) {
+                        TextButton(
+                            onClick = {
+                                onSetSortAndFilter(CategorySortOption.CUSTOM, CategoryBillFilter.ALL)
+                                showFilterSheet = false
+                            }
+                        ) {
+                            Text("Reset", color = accent)
+                        }
+                    }
+                }
+
+                // Sort section
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Sort By",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BudgetPalette.TextSecondary
+                    )
+                    val sortOptions = listOf(
+                        CategorySortOption.CUSTOM to "Custom Order",
+                        CategorySortOption.HIGH_TO_LOW to "High to Low",
+                        CategorySortOption.LOW_TO_HIGH to "Low to High",
+                        CategorySortOption.ALPHABETICAL to "Alphabetical (A–Z)"
+                    )
+                    sortOptions.forEach { (option, label) ->
+                        val selected = sortOption == option
+                        Surface(
+                            onClick = {
+                                onSetSortAndFilter(option, billFilter)
+                                showFilterSheet = false
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) accent.copy(alpha = 0.22f) else BudgetPalette.CardGlass,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) accent else Color.White.copy(alpha = 0.12f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = BudgetPalette.TextPrimary
+                                )
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Filter section (Budget mode: All / Flexible / Fixed)
+                if (mode == AppMode.BUDGET) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Bill Type Filter",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = BudgetPalette.TextSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                CategoryBillFilter.ALL to "All",
+                                CategoryBillFilter.FLEXIBLE to "Flexible",
+                                CategoryBillFilter.FIXED to "Fixed Bills"
+                            ).forEach { (filter, label) ->
+                                val selected = billFilter == filter
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        onSetSortAndFilter(sortOption, filter)
+                                        showFilterSheet = false
+                                    },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = accent.copy(alpha = 0.26f),
+                                        selectedLabelColor = BudgetPalette.TextPrimary,
+                                        containerColor = BudgetPalette.CardGlass,
+                                        labelColor = BudgetPalette.TextSecondary
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Shortcut to drag-reorder in Settings
+                Surface(
+                    onClick = {
+                        showFilterSheet = false
+                        onOpenSettings()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragHandle,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Drag & reorder custom category order in Settings",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = BudgetPalette.TextSecondary
                         )
                     }
                 }
@@ -480,8 +716,13 @@ private fun CategoryBudgetRow(
 ) {
     val category = metrics.category
     val catColor = Color(category.colorArgb)
-    val valueCents = metrics.valueFor(outerTimeframe)
-    val targetCents = metrics.targetFor(outerTimeframe)
+    val effectiveTimeframe = if (category.mode == AppMode.BUDGET && category.isFixedBill) {
+        Timeframe.MONTH
+    } else {
+        outerTimeframe
+    }
+    val valueCents = metrics.valueFor(effectiveTimeframe)
+    val targetCents = metrics.targetFor(effectiveTimeframe)
     val isBudget = category.mode == AppMode.BUDGET
     val isOverBudget = isBudget && valueCents < 0L
     val isSavingsPeriodDone = !isBudget && (
@@ -538,7 +779,17 @@ private fun CategoryBudgetRow(
                     )
                     val linkedName = metrics.linkedSavingsName
                     val formattedTargetDate = metrics.formattedTargetDate
-                    if (isBudget && linkedName != null) {
+                    if (isBudget && category.isFixedBill) {
+                        val dueLabel = category.autoDeductDayOfMonth?.let { " · Auto day $it" } ?: ""
+                        Text(
+                            text = "Fixed bill$dueLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = BudgetPalette.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (isBudget && linkedName != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.ArrowOutward,
@@ -616,7 +867,7 @@ private fun CategoryBudgetRow(
                     )
                 }
                 Spacer(modifier = Modifier.height(3.dp))
-                val tf = if (outerTimeframe == Timeframe.WEEK) "wk" else "mo"
+                val tf = if (effectiveTimeframe == Timeframe.WEEK) "wk" else "mo"
                 val subLabel = if (isBudget) {
                     if (isOverBudget) "over $tf" else "of ${BudgetMath.formatWholeOrExactCents(targetCents)}/$tf"
                 } else {
@@ -630,7 +881,7 @@ private fun CategoryBudgetRow(
                     maxLines = 1
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                val progress = metrics.progressFraction(outerTimeframe)
+                val progress = metrics.progressFraction(effectiveTimeframe)
                 LinearProgressIndicator(
                     progress = { progress },
                     color = rightBorderColor,
@@ -641,6 +892,37 @@ private fun CategoryBudgetRow(
                         .clip(CircleShape)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFilteredCard(
+    billFilter: CategoryBillFilter,
+    onClearFilter: () -> Unit
+) {
+    Surface(
+        onClick = onClearFilter,
+        shape = RoundedCornerShape(16.dp),
+        color = BudgetPalette.CardGlass,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = if (billFilter == CategoryBillFilter.FIXED) "No fixed bills tagged yet" else "No flexible categories",
+                style = MaterialTheme.typography.titleMedium,
+                color = BudgetPalette.TextPrimary
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Tap to show all categories, or toggle Fixed Bill on any category in Settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = BudgetPalette.TextSecondary
+            )
         }
     }
 }

@@ -27,6 +27,21 @@ enum class SavingsGoalMode {
     RECURRING
 }
 
+@Serializable
+enum class CategorySortOption {
+    CUSTOM,
+    HIGH_TO_LOW,
+    LOW_TO_HIGH,
+    ALPHABETICAL
+}
+
+@Serializable
+enum class CategoryBillFilter {
+    ALL,
+    FLEXIBLE,
+    FIXED
+}
+
 @Immutable
 @Serializable
 data class BudgetCategory(
@@ -42,7 +57,13 @@ data class BudgetCategory(
     val targetTotalCents: Long = 0L,
     val targetDateEpochDay: Long? = null,
     val linkedSavingsCategoryId: String? = null,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    /** Marks a Budget category as a Fixed Monthly Bill (excluded from weekly ring & daily pace). */
+    val isFixedBill: Boolean = false,
+    /** Optional day of month (1..31) to automatically deduct this fixed bill each month. */
+    val autoDeductDayOfMonth: Int? = null,
+    /** Tracks the last YYYY-MM month this bill was auto-deducted to prevent duplicates. */
+    val lastAutoDeductYearMonth: String? = null
 )
 
 @Immutable
@@ -69,7 +90,9 @@ data class BudgetCirclesStoreData(
     /** ISO day-of-week: 1 = Monday, 7 = Sunday. */
     val weekResetDayOfWeek: Int = 1,
     val hasCompletedOnboarding: Boolean = false,
-    val hasSeenTutorial: Boolean = false
+    val hasSeenTutorial: Boolean = false,
+    val categorySortOption: CategorySortOption = CategorySortOption.CUSTOM,
+    val categoryBillFilter: CategoryBillFilter = CategoryBillFilter.ALL
 )
 
 object CategoryColorPalette {

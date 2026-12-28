@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +40,9 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,14 +60,19 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,10 +80,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.budgetcircles.app.domain.BudgetMath
 import com.budgetcircles.app.domain.CategoryMetrics
 import com.budgetcircles.app.model.AmountInputPeriod
@@ -113,6 +128,7 @@ fun CategorySettingsScreen(
     onReplayTutorial: () -> Unit,
     onExportCsv: () -> Unit,
     onImportCsv: () -> Unit,
+    onReorderCategories: (AppMode, List<String>) -> Unit,
     onSaveCategory: (BudgetCategory) -> Unit,
     onDeleteCategory: (String) -> Unit,
     onBack: () -> Unit,
@@ -345,22 +361,91 @@ fun CategorySettingsScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            val haptic = LocalHapticFeedback.current
+            val rowHeightPx = with(LocalDensity.current) { 80.dp.toPx() }
+            val reorderList = remember { mutableStateListOf<CategoryMetrics>() }
+            var draggingId by remember { mutableStateOf<String?>(null) }
+            var draggingOffsetY by remember { mutableFloatStateOf(0f) }
+
+            LaunchedEffect(activeList, activeTab) {
+                if (draggingId == null) {
+                    reorderList.clear()
+                    reorderList.addAll(activeList)
+                }
+            }
+
+            if (reorderList.size > 1) {
+                Text(
+                    text = "Drag ≡ handle to reorder categories",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BudgetPalette.TextMuted,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                )
+            }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 84.dp + navBarBottomDp)
             ) {
-                items(activeList, key = { it.category.id }) { item ->
+                itemsIndexed(reorderList, key = { _, it -> it.category.id }) { _, item ->
+                    val isDragging = draggingId == item.category.id
                     SettingsCategoryCard(
                         metrics = item,
                         linkedSavingsName = item.category.linkedSavingsCategoryId?.let { savingsLookup[it]?.name },
+                        isDragging = isDragging,
                         onEdit = {
                             isCreatingNew = false
                             editingCategory = item.category
                         },
-                        onDelete = { onDeleteCategory(item.category.id) }
+                        onDelete = { onDeleteCategory(item.category.id) },
+                        dragHandleModifier = Modifier.pointerInput(item.category.id, activeTab) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    draggingId = item.category.id
+                                    draggingOffsetY = 0f
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDragEnd = {
+                                    val newOrder = reorderList.map { it.category.id }
+                                    draggingId = null
+                                    draggingOffsetY = 0f
+                                    onReorderCategories(activeTab, newOrder)
+                                },
+                                onDragCancel = {
+                                    draggingId = null
+                                    draggingOffsetY = 0f
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    draggingOffsetY += dragAmount
+                                    val currentIdx = reorderList.indexOfFirst { it.category.id == item.category.id }
+                                    if (currentIdx == -1) return@detectVerticalDragGestures
+                                    if (draggingOffsetY > rowHeightPx * 0.65f && currentIdx < reorderList.lastIndex) {
+                                        val moved = reorderList.removeAt(currentIdx)
+                                        reorderList.add(currentIdx + 1, moved)
+                                        draggingOffsetY -= rowHeightPx
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (draggingOffsetY < -rowHeightPx * 0.65f && currentIdx > 0) {
+                                        val moved = reorderList.removeAt(currentIdx)
+                                        reorderList.add(currentIdx - 1, moved)
+                                        draggingOffsetY += rowHeightPx
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            )
+                        },
+                        modifier = Modifier
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = draggingOffsetY
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
                     )
                 }
             }
@@ -573,8 +658,11 @@ private fun ModeTabButton(
 private fun SettingsCategoryCard(
     metrics: CategoryMetrics,
     linkedSavingsName: String?,
+    isDragging: Boolean,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    dragHandleModifier: Modifier = Modifier,
+    modifier: Modifier = Modifier
 ) {
     val cat = metrics.category
     val catColor = Color(cat.colorArgb)
@@ -582,19 +670,33 @@ private fun SettingsCategoryCard(
     Surface(
         onClick = onEdit,
         shape = RoundedCornerShape(16.dp),
-        color = BudgetPalette.CardGlass,
-        border = BorderStroke(1.dp, catColor.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth()
+        color = if (isDragging) catColor.copy(alpha = 0.24f) else BudgetPalette.CardGlass,
+        border = BorderStroke(if (isDragging) 2.dp else 1.dp, catColor.copy(alpha = if (isDragging) 0.9f else 0.45f)),
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(start = 6.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Touch Drag Handle
+            Box(
+                modifier = dragHandleModifier
+                    .size(34.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DragHandle,
+                    contentDescription = "Drag to reorder",
+                    tint = if (isDragging) catColor else BudgetPalette.TextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(catColor.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center
@@ -603,10 +705,10 @@ private fun SettingsCategoryCard(
                     imageVector = CategoryIcons.iconFor(cat.iconKey),
                     contentDescription = null,
                     tint = catColor,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = cat.name,
@@ -616,7 +718,10 @@ private fun SettingsCategoryCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                val detailLine = if (cat.mode == AppMode.BUDGET) {
+                val detailLine = if (cat.mode == AppMode.BUDGET && cat.isFixedBill) {
+                    val autoStr = cat.autoDeductDayOfMonth?.let { " · Auto day $it" } ?: ""
+                    "Fixed ${BudgetMath.formatWholeOrExactCents(cat.monthlyAmountCents)}/mo$autoStr"
+                } else if (cat.mode == AppMode.BUDGET) {
                     "${BudgetMath.formatWholeOrExactCents(cat.weeklyAmountCents)}/wk · ${BudgetMath.formatWholeOrExactCents(cat.monthlyAmountCents)}/mo"
                 } else if (cat.savingsGoalMode == SavingsGoalMode.TARGET_DATE && cat.targetDateEpochDay != null) {
                     val dateStr = LocalDate.ofEpochDay(cat.targetDateEpochDay).format(settingsDateFormatter)
@@ -714,8 +819,11 @@ private fun CategoryEditorSheet(
     }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    // Budget -> Savings link
+    // Budget -> Savings link & Fixed Monthly Bill settings
     var linkedSavingsId by remember { mutableStateOf(initialCategory.linkedSavingsCategoryId) }
+    var isFixedBill by remember { mutableStateOf(initialCategory.isFixedBill) }
+    var autoDeductEnabled by remember { mutableStateOf(initialCategory.autoDeductDayOfMonth != null) }
+    var autoDeductDay by remember { mutableIntStateOf(initialCategory.autoDeductDayOfMonth ?: 1) }
 
     val selectedColor = Color(colorArgb)
     val parsedRecurringCents = parseDollarsToCents(recurringAmountText)
@@ -1016,8 +1124,160 @@ private fun CategoryEditorSheet(
                 )
             }
 
-            // Explicit "Link to Savings" option for Budget categories
+            // Fixed Monthly Bill + optional Auto-Deduct Day (Budget mode)
             if (initialCategory.mode == AppMode.BUDGET) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BudgetPalette.CardGlass,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isFixedBill) selectedColor.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Fixed Monthly Bill",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = BudgetPalette.TextPrimary
+                                )
+                                Text(
+                                    text = "Excluded from weekly ring & daily safe-to-spend so rent/bills don't skew everyday spending.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BudgetPalette.TextSecondary
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = isFixedBill,
+                                onCheckedChange = { checked ->
+                                    isFixedBill = checked
+                                    if (checked && inputPeriod != AmountInputPeriod.MONTHLY) {
+                                        inputPeriod = AmountInputPeriod.MONTHLY
+                                        recurringAmountText = formatInputDollars(computedMonthlyCents)
+                                    }
+                                    if (!checked) autoDeductEnabled = false
+                                },
+                                colors = SwitchDefaults.colors(checkedTrackColor = selectedColor)
+                            )
+                        }
+
+                        if (isFixedBill) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Auto-Deduct Each Month",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = BudgetPalette.TextPrimary
+                                    )
+                                    Text(
+                                        text = "Automatically logs this bill once per month on its due day.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = BudgetPalette.TextSecondary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = autoDeductEnabled,
+                                    onCheckedChange = { autoDeductEnabled = it },
+                                    colors = SwitchDefaults.colors(checkedTrackColor = selectedColor)
+                                )
+                            }
+
+                            if (autoDeductEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Due day of month",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = BudgetPalette.TextSecondary
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { autoDeductDay = (autoDeductDay - 1).coerceIn(1, 31) },
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.25f))
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Remove,
+                                                contentDescription = "Earlier day",
+                                                tint = BudgetPalette.TextPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "Day $autoDeductDay",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = selectedColor,
+                                            modifier = Modifier.padding(horizontal = 12.dp)
+                                        )
+                                        IconButton(
+                                            onClick = { autoDeductDay = (autoDeductDay + 1).coerceIn(1, 31) },
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.25f))
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "Later day",
+                                                tint = BudgetPalette.TextPrimary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(1 to "1st", 15 to "15th", 28 to "28th").forEach { (day, label) ->
+                                        val picked = autoDeductDay == day
+                                        Surface(
+                                            onClick = { autoDeductDay = day },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (picked) selectedColor.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.2f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (picked) selectedColor else Color.White.copy(alpha = 0.14f)
+                                            ),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = BudgetPalette.TextPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Explicit "Link to Savings" option for Budget categories
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Link to Savings Category (Optional)",
@@ -1168,6 +1428,12 @@ private fun CategoryEditorSheet(
                         },
                         linkedSavingsCategoryId = if (initialCategory.mode == AppMode.BUDGET) {
                             linkedSavingsId
+                        } else {
+                            null
+                        },
+                        isFixedBill = initialCategory.mode == AppMode.BUDGET && isFixedBill,
+                        autoDeductDayOfMonth = if (initialCategory.mode == AppMode.BUDGET && isFixedBill && autoDeductEnabled) {
+                            autoDeductDay
                         } else {
                             null
                         }

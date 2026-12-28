@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Budget Circles</string>
+    <string name="widget_description">Live concentric Week &amp; Month budget rings — tap to log a purchase.</string>
 </resources>

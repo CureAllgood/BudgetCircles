@@ -1,5 +1,6 @@
 package com.budgetcircles.app
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,7 @@ import com.budgetcircles.app.data.JsonFileBudgetDataStore
 import com.budgetcircles.app.ui.BudgetCirclesApp
 import com.budgetcircles.app.ui.BudgetViewModel
 import com.budgetcircles.app.ui.theme.BudgetCirclesTheme
+import com.budgetcircles.app.widget.BudgetCirclesWidgetProvider
 import kotlinx.coroutines.flow.Flow
 import java.io.File
 
@@ -26,7 +28,10 @@ class MainActivity : ComponentActivity() {
         BudgetRepository(
             dataStore = JsonFileBudgetDataStore(
                 file = File(filesDir, "budget_circles_data.json")
-            )
+            ),
+            onDataPersisted = {
+                BudgetCirclesWidgetProvider.requestUpdate(applicationContext)
+            }
         )
     }
 
@@ -45,6 +50,8 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
 
+        handleWidgetIntent(intent)
+
         val windowLayoutInfoFlow: Flow<WindowLayoutInfo> =
             WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this)
 
@@ -57,5 +64,22 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetIntent(intent)
+    }
+
+    private fun handleWidgetIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_NUMPAD, false) == true) {
+            viewModel.openNumpad()
+            intent.removeExtra(EXTRA_OPEN_NUMPAD)
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_NUMPAD = "com.budgetcircles.app.OPEN_NUMPAD"
     }
 }

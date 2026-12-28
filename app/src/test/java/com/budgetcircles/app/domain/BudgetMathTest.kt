@@ -3,6 +3,8 @@ package com.budgetcircles.app.domain
 import com.budgetcircles.app.model.AmountInputPeriod
 import com.budgetcircles.app.model.AppMode
 import com.budgetcircles.app.model.BudgetCategory
+import com.budgetcircles.app.model.CategoryBillFilter
+import com.budgetcircles.app.model.CategorySortOption
 import com.budgetcircles.app.model.CircleTransaction
 import com.budgetcircles.app.model.SavingsGoalMode
 import com.budgetcircles.app.model.Timeframe
@@ -231,5 +233,57 @@ class BudgetMathTest {
         assertEquals("$2,500", BudgetMath.formatWholeOrExactCents(2500_00L))
         assertEquals("$12.50", BudgetMath.formatWholeOrExactCents(12_50L))
         assertEquals("-$40", BudgetMath.formatWholeOrExactCents(-40_00L))
+    }
+
+    @Test
+    fun paceMarkerAndFilterSortAndRecentNotes_workCorrectly() {
+        // Thursday (dayIndex=3 of Mon-Sun week) -> elapsed = 3.5/7 = 0.5 -> Budget remaining = 0.5, Savings = 0.5
+        val thu = LocalDate.of(2026, 1, 8)
+        assertEquals(0.5f, BudgetMath.computePaceMarkerFraction(Timeframe.WEEK, AppMode.BUDGET, thu, 1), 0.01f)
+        assertEquals(0.5f, BudgetMath.computePaceMarkerFraction(Timeframe.WEEK, AppMode.SAVINGS, thu, 1), 0.01f)
+
+        val rent = BudgetCategory(
+            id = "rent", name = "Rent", iconKey = "home", colorArgb = 0xFF38BDF8L,
+            mode = AppMode.BUDGET, weeklyAmountCents = 450_00L, monthlyAmountCents = 1950_00L,
+            isFixedBill = true, sortOrder = 0
+        )
+        val food = BudgetCategory(
+            id = "food", name = "Groceries", iconKey = "groceries", colorArgb = 0xFF34D399L,
+            mode = AppMode.BUDGET, weeklyAmountCents = 150_00L, monthlyAmountCents = 650_00L,
+            isFixedBill = false, sortOrder = 1
+        )
+        val funCat = BudgetCategory(
+            id = "fun", name = "Arcade", iconKey = "entertainment", colorArgb = 0xFFFB7185L,
+            mode = AppMode.BUDGET, weeklyAmountCents = 50_00L, monthlyAmountCents = 200_00L,
+            isFixedBill = false, sortOrder = 2
+        )
+
+        val metrics = BudgetMath.computeMetrics(listOf(rent, food, funCat), emptyList(), AppMode.BUDGET, thu, utc)
+
+        // Weekly ring excluding fixed bills should only count Groceries ($150) + Arcade ($50) = $200
+        val weekRing = BudgetMath.buildRingSummary(metrics, Timeframe.WEEK, AppMode.BUDGET, thu, 1, excludeFixedBills = true)
+        assertEquals(200_00L, weekRing.totalTargetCents)
+
+        // Filter & sort checks
+        val flexOnly = BudgetMath.applyFilterAndSort(metrics, AppMode.BUDGET, Timeframe.MONTH, CategoryBillFilter.FLEXIBLE, CategorySortOption.ALPHABETICAL)
+        assertEquals(listOf("Arcade", "Groceries"), flexOnly.map { it.category.name })
+
+        val fixedOnly = BudgetMath.applyFilterAndSort(metrics, AppMode.BUDGET, Timeframe.MONTH, CategoryBillFilter.FIXED, CategorySortOption.CUSTOM)
+        assertEquals(listOf("Rent"), fixedOnly.map { it.category.name })
+
+        val lowToHigh = BudgetMath.applyFilterAndSort(metrics, AppMode.BUDGET, Timeframe.MONTH, CategoryBillFilter.ALL, CategorySortOption.LOW_TO_HIGH)
+        assertEquals(listOf("Arcade", "Groceries", "Rent"), lowToHigh.map { it.category.name })
+
+        val highToLow = BudgetMath.applyFilterAndSort(metrics, AppMode.BUDGET, Timeframe.MONTH, CategoryBillFilter.ALL, CategorySortOption.HIGH_TO_LOW)
+        assertEquals(listOf("Rent", "Groceries", "Arcade"), highToLow.map { it.category.name })
+
+        // Recent notes deduplicated case-insensitively in reverse chronological order
+        val txs = listOf(
+            CircleTransaction("1", "food", AppMode.BUDGET, 10_00L, false, "Trader Joe's", 1000L),
+            CircleTransaction("2", "food", AppMode.BUDGET, 20_00L, false, "Costco", 2000L),
+            CircleTransaction("3", "food", AppMode.BUDGET, 15_00L, false, "trader joe's", 3000L),
+            CircleTransaction("4", "food", AppMode.BUDGET, 12_00L, false, "   ", 4000L)
+        )
+        assertEquals(listOf("trader joe's", "Costco"), BudgetMath.recentNotesForCategory(txs, "food", limit = 4))
     }
 }
