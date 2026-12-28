@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -164,8 +167,9 @@ fun CirclesDashboardPane(
                     }
                 )
             }
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp)
     ) {
+        val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val availableWidth = maxWidth
         val availableHeight = maxHeight
 
@@ -316,7 +320,7 @@ fun CirclesDashboardPane(
                         .nestedScroll(sheetNestedScroll),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(
-                        bottom = if (isExpanded) 6.dp else collapsedListExtraDp + 6.dp
+                        bottom = (if (isExpanded) 16.dp else collapsedListExtraDp + 16.dp) + navBarBottomDp
                     )
                 ) {
                     items(

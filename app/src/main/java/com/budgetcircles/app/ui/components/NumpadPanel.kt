@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -71,6 +73,8 @@ import com.budgetcircles.app.ui.theme.BudgetPalette
  *
  * Scoped sub-composables ensure tapping digits ONLY recomposes the amount display text,
  * keeping the category selector, note field, and 4x3 keypad grid skipped for instant response.
+ * Uses navigationBarsPadding (without imePadding) so the soft keyboard overlays the keypad
+ * cleanly when typing notes instead of collapsing the keypad buttons.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +98,7 @@ fun NumpadPanel(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var showCategoryPicker by remember { mutableStateOf(false) }
 
     val categoryAccent = selectedCategory?.let { Color(it.colorArgb) }
@@ -103,7 +108,8 @@ fun NumpadPanel(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         CategoryAndNoteHeader(
@@ -113,10 +119,21 @@ fun NumpadPanel(
             note = note,
             showBackButton = showBackButton,
             canPickCategory = categories.isNotEmpty(),
-            onBack = onBack,
-            onOpenPicker = { showCategoryPicker = true },
+            onBack = {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                onBack()
+            },
+            onOpenPicker = {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                showCategoryPicker = true
+            },
             onNoteChanged = onNoteChanged,
-            onDoneKeyboard = { focusManager.clearFocus() }
+            onDoneKeyboard = {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+            }
         )
 
         Spacer(modifier = Modifier.height(8.dp))
